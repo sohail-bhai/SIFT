@@ -300,7 +300,8 @@ fun SwipeablePhotoCard(
 
     val smartTag = remember(item.id, insight) {
         when (insight?.screenshotCategory) {
-            ScreenshotCategory.RECEIPT_OTP -> "Receipt / OTP"
+            ScreenshotCategory.OTP_CODE -> "Temporary OTP"
+            ScreenshotCategory.PAYMENT_RECEIPT -> "Payment receipt"
             ScreenshotCategory.MEME_QUOTE -> "Meme / Quote"
             ScreenshotCategory.NOTES_DOC -> "Notes / Doc"
             else -> when {

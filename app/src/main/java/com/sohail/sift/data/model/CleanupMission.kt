@@ -5,7 +5,7 @@ package com.sohail.sift.data.model
  */
 enum class MissionType {
     QUICK_SPRINT,
-    DISPOSABLE_RECEIPTS,
+    OTP_CODES,
     SENT_AND_FORWARDS,
     SCREENSHOTS,
     CHAT_AND_DOWNLOADS,
@@ -17,7 +17,8 @@ enum class MissionType {
     MAYBE_LATER,
     ALL_UNSORTED,
     MONTH_BUCKET,
-    FOLDER_BUCKET
+    FOLDER_BUCKET,
+    AUTOPILOT_PLAN
 }
 
 /**

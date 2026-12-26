@@ -78,7 +78,8 @@ fun HomeHubScreen(
     onOpenSettings: () -> Unit,
     onRefresh: () -> Unit,
     onGrantMoreAccess: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenAutopilot: () -> Unit = {}
 ) {
     val quickSprint = state.missions.firstOrNull { it.type == MissionType.QUICK_SPRINT }
     val allUnsorted = state.missions.firstOrNull { it.type == MissionType.ALL_UNSORTED }
@@ -250,6 +251,51 @@ fun HomeHubScreen(
                                 .clip(RoundedCornerShape(99.dp)),
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                onClick = onOpenAutopilot,
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Storage Autopilot",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Need 1 GB, 5 GB or more? Get a safe, explained cleanup plan.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = Formatters.formatBytes(state.cleanupPlan.selectedBytes),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "${state.cleanupPlan.reviewCount} to review",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

@@ -78,8 +78,14 @@ object MissionClassifier {
         return item.sizeBytes >= HEAVY_FILE_THRESHOLD_BYTES
     }
 
-    fun isDisposableReceipt(item: MediaItem, insight: MediaInsight?): Boolean {
-        return isScreenshot(item) && insight?.screenshotCategory == ScreenshotCategory.RECEIPT_OTP
+    /**
+     * Only temporary verification-code screenshots are disposable. Payment receipts,
+     * invoices, tickets and documents are never included, because they can be important.
+     */
+    fun isDisposableOtp(item: MediaItem, insight: MediaInsight?): Boolean {
+        return isScreenshot(item) &&
+            !item.isVideo &&
+            insight?.screenshotCategory == ScreenshotCategory.OTP_CODE
     }
 
     fun isSentOrForward(item: MediaItem, forwardDuplicateIds: Set<Long>): Boolean {
@@ -275,7 +281,7 @@ object MissionClassifier {
                 blurryBytes += item.sizeBytes
                 if (blurryPreviews.size < PREVIEW_LIMIT) blurryPreviews.add(item.uriString)
             }
-            val receipt = isDisposableReceipt(item, insight)
+            val receipt = isDisposableOtp(item, insight)
             if (receipt) {
                 receiptsCount++
                 receiptsBytes += item.sizeBytes
@@ -339,16 +345,16 @@ object MissionClassifier {
                 id = "mission_screenshots",
                 type = MissionType.SCREENSHOTS,
                 title = "Screenshots",
-                subtitle = "Receipts, OTPs & captures",
+                subtitle = "Captures, chats & documents",
                 itemCount = screenshotCount,
                 totalBytes = screenshotBytes,
                 previewUris = screenshotPreviews
             ),
             CleanupMission(
-                id = "mission_receipts_otp",
-                type = MissionType.DISPOSABLE_RECEIPTS,
-                title = "OTPs & Receipts",
-                subtitle = "OCR-detected utility screens",
+                id = "mission_otp_codes",
+                type = MissionType.OTP_CODES,
+                title = "Old OTP Codes",
+                subtitle = "Temporary codes only · receipts stay safe",
                 itemCount = receiptsCount,
                 totalBytes = receiptsBytes,
                 previewUris = receiptsPreviews
@@ -453,7 +459,7 @@ object MissionClassifier {
         val unsorted = items.filter { decisions[it.id] == null }
         return when (mission.type) {
             MissionType.QUICK_SPRINT -> selectQuickSprint(unsorted, insights, similarClusters)
-            MissionType.DISPOSABLE_RECEIPTS -> unsorted.filter { isDisposableReceipt(it, insights[it.id]) }
+            MissionType.OTP_CODES -> unsorted.filter { isDisposableOtp(it, insights[it.id]) }
             MissionType.SENT_AND_FORWARDS -> {
                 val forwardDupIds = PerceptualHash.collectForwardDuplicateIds(similarClusters)
                 unsorted.filter { isSentOrForward(it, forwardDupIds) }
@@ -479,7 +485,7 @@ object MissionClassifier {
                 .filter { isForgottenOld(it, nowMs) }
                 .shuffled()
             MissionType.MAYBE_LATER -> emptyList()
-            MissionType.ALL_UNSORTED -> unsorted
+            MissionType.ALL_UNSORTED, MissionType.AUTOPILOT_PLAN -> unsorted
             MissionType.MONTH_BUCKET -> {
                 val dayCache = HashMap<Long, String>()
                 unsorted.filter { monthKeyCached(it.dateTakenMs, zoneId, dayCache) == mission.qualifier }
@@ -653,7 +659,7 @@ object MissionClassifier {
             } else {
                 false
             }
-            val receipt = isDisposableReceipt(item, insight)
+            val receipt = isDisposableOtp(item, insight)
             val sentOrFwd = isSentOrForward(item, forwardDupIds)
             val score = sprintScore(blurry, receipt, screenshot, sentOrFwd, chat, heavy)
             offerSprintCandidate(queue, ScoredItem(item, score))

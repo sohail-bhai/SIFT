@@ -570,7 +570,7 @@ class SiftViewModelTest {
                     receipt.id to MediaInsight(
                         receipt.id, 100L, 10L, 20.0, 180.0,
                         isAnalyzed = true,
-                        screenshotCategory = ScreenshotCategory.RECEIPT_OTP
+                        screenshotCategory = ScreenshotCategory.OTP_CODE
                     ),
                     meme.id to MediaInsight(
                         meme.id, 100L, 200L, 20.0, 120.0,
@@ -593,7 +593,7 @@ class SiftViewModelTest {
         val loaded = viewModel.uiState.value
         assertTrue(loaded.isSwipeDeckOpen)
         assertEquals(MissionType.QUICK_SPRINT, loaded.activeMission?.type)
-        assertEquals(1, loaded.missions.first { it.type == MissionType.DISPOSABLE_RECEIPTS }.itemCount)
+        assertEquals(1, loaded.missions.first { it.type == MissionType.OTP_CODES }.itemCount)
         assertTrue(fakeWidget.published.isNotEmpty())
         assertEquals(2, fakeWidget.published.last().unsortedCount)
 
@@ -727,6 +727,70 @@ class SiftViewModelTest {
             TrashCommitResult.CompletedImmediately(uriStrings.size)
     }
 
+    @Test
+    fun `autopilot plan respects protection and opens review deck without deleting`() = runTest {
+        val now = 1_800_000_000_000L
+        val day = 86_400_000L
+        val otp = media(901L, "Screenshot_OTP.png", "Screenshots", 500_000L, now - 2 * day)
+        val receipt = media(902L, "Screenshot_Receipt.png", "Screenshots", 700_000L, now - 120 * day)
+        val blurry = media(903L, "blurry.jpg", "Camera", 2_000_000L, now - 5 * day)
+        val fakeGallery = FakeGalleryDataSource(mutableListOf(otp, receipt, blurry))
+        val fakeStore = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = fakeGallery,
+            triageStore = fakeStore,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(
+                mapOf(
+                    otp.id to MediaInsight(otp.id, 100L, 1L, 100.0, 120.0, true, ScreenshotCategory.OTP_CODE),
+                    receipt.id to MediaInsight(receipt.id, 100L, 2L, 100.0, 120.0, true, ScreenshotCategory.PAYMENT_RECEIPT),
+                    blurry.id to MediaInsight(blurry.id, 100L, 3L, 5.0, 100.0, true, ScreenshotCategory.NONE)
+                )
+            ),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.setAutopilotOpen(true)
+        advanceUntilIdle()
+
+        val plan = viewModel.uiState.value.cleanupPlan
+        assertTrue(plan.selectedItems.any { it.item.id == otp.id })
+        assertTrue(plan.selectedItems.any { it.item.id == blurry.id })
+        assertTrue(plan.selectedItems.none { it.item.id == receipt.id })
+        assertEquals(1, plan.softExcludedCount)
+        assertTrue(plan.shortfallBytes > 0L)
+        assertEquals(0, plan.protectedExcludedCount)
+        assertEquals(0, viewModel.uiState.value.decisions.size)
+
+        // Folder protection removes every photo in that folder from the plan.
+        viewModel.toggleProtectedFolder("Camera")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.cleanupPlan.selectedItems.none { it.item.id == blurry.id })
+        assertTrue(viewModel.uiState.value.cleanupPlan.protectedExcludedCount >= 1)
+
+        // Individual protection removes the OTP item too.
+        viewModel.setMediaProtected(otp.id, true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.cleanupPlan.selectedItems.none { it.item.id == otp.id })
+        assertTrue(otp.id in viewModel.uiState.value.protectedIds)
+
+        // Unprotect both so a review deck can open, then check the deck contents.
+        viewModel.toggleProtectedFolder("Camera")
+        viewModel.setMediaProtected(otp.id, false)
+        advanceUntilIdle()
+        viewModel.startAutopilotReview()
+        advanceUntilIdle()
+        val deck = viewModel.uiState.value.sessionEngine.deck
+        assertTrue(deck.any { it.id == otp.id })
+        assertTrue(deck.none { it.id == receipt.id })
+        assertTrue(viewModel.uiState.value.decisions.isEmpty())
+        assertTrue(fakeGallery.items.size == 3)
+    }
+
     private fun media(
         id: Long,
         name: String,
@@ -792,11 +856,16 @@ class SiftViewModelTest {
 
     private class FakeTriageStore : TriageStore {
         val decisions = mutableMapOf<Long, TriageDecision>()
+        val protectedIds = mutableSetOf<Long>()
         private val sizes = mutableMapOf<Long, Long>()
         private val timestamps = mutableMapOf<Long, Long>()
         private val insights = mutableMapOf<Long, MediaInsight>()
 
         override suspend fun getAllDecisions(): Map<Long, TriageDecision> = decisions.toMap()
+        override suspend fun getProtectedIds(): Set<Long> = protectedIds.toSet()
+        override suspend fun setProtected(mediaId: Long, isProtected: Boolean) {
+            if (isProtected) protectedIds.add(mediaId) else protectedIds.remove(mediaId)
+        }
 
         override suspend fun getRecentDecisionLog(sinceMs: Long): List<DecisionLogEntry> =
             decisions.entries.mapNotNull { (id, dec) ->
@@ -888,6 +957,10 @@ class SiftViewModelTest {
             val covers = flow.value.albumLastSavedUris.toMutableMap()
             if (uriString == null) covers.remove(album.lowercase()) else covers[album.lowercase()] = uriString
             flow.value = flow.value.copy(albumLastSavedUris = covers)
+        }
+        override suspend fun setProtectedFolders(folders: Set<String>) {
+            flow.value = flow.value.copy(protectedFolders = folders)
+            // Keep any parenthesized settings used by the app lock / backup settings flow intact.
         }
     }
 

@@ -80,7 +80,7 @@ class NewFeaturesLogicTest {
         val insights = mapOf(
             1L to MediaInsight(
                 1L, 100L, dHash = 1L, sharpnessScore = 200.0, meanBrightness = 120.0,
-                isAnalyzed = true, screenshotCategory = ScreenshotCategory.RECEIPT_OTP
+                isAnalyzed = true, screenshotCategory = ScreenshotCategory.OTP_CODE
             )
         )
         val missions = MissionClassifier.buildMissions(
@@ -107,11 +107,11 @@ class NewFeaturesLogicTest {
     @Test
     fun `screenshot text classifier separates OTPs, receipts, notes, and memes accurately`() {
         assertEquals(
-            ScreenshotCategory.RECEIPT_OTP,
+            ScreenshotCategory.OTP_CODE,
             ScreenshotTextClassifier.classify("Your verification code is 492811. Do not share OTP.")
         )
         assertEquals(
-            ScreenshotCategory.RECEIPT_OTP,
+            ScreenshotCategory.PAYMENT_RECEIPT,
             ScreenshotTextClassifier.classify("Paid ₹ 450.00 to Swiggy via UPI · UTR 432109876543")
         )
         assertEquals(

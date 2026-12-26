@@ -37,7 +37,13 @@ import com.sohail.sift.data.model.TriageDecision
 import com.sohail.sift.data.model.UserSettings
 import com.sohail.sift.domain.AlbumSanitizer
 import com.sohail.sift.domain.BackupCodec
+import com.sohail.sift.domain.CleanupCategory
+import com.sohail.sift.domain.CleanupMode
+import com.sohail.sift.domain.CleanupPlan
+import com.sohail.sift.domain.CleanupPlanner
+import com.sohail.sift.domain.CleanupRequest
 import com.sohail.sift.domain.Formatters
+import com.sohail.sift.domain.ProtectionEngine
 import com.sohail.sift.domain.StreakStatsCalculator
 import com.sohail.sift.domain.TriageSessionEngine
 import com.sohail.sift.domain.TriageTransition
@@ -77,7 +83,10 @@ private data class BatchUndoState(
     val previousDecisions: Map<Long, TriageDecision?>
 )
 
+private const val MISSION_AUTOPILOT_REVIEW = "mission_autopilot_review"
+
 private data class DerivedGallerySnapshot(
+    val cleanupPlan: CleanupPlan,
     val similarClusters: List<SimilarCluster>,
     val activeSimilarClusters: List<SimilarCluster>,
     val missions: List<CleanupMission>,
@@ -117,6 +126,12 @@ data class SiftUiState(
     val totalKeptCount: Int = 0,
     val totalMaybeCount: Int = 0,
     val totalCommittedReclaimedBytes: Long = 0L,
+    val protectedIds: Set<Long> = emptySet(),
+    val cleanupPlan: CleanupPlan = CleanupPlan(),
+    val isAutopilotOpen: Boolean = false,
+    val autopilotTargetBytes: Long = SiftViewModel.AUTOPILOT_ONE_GB,
+    val autopilotMode: CleanupMode = CleanupMode.BALANCED,
+    val autopilotExcluded: Set<CleanupCategory> = emptySet(),
     val activeMission: CleanupMission? = null,
     val deckFilter: DeckFilter = DeckFilter(),
     val isGridModeInDeck: Boolean = false,
@@ -168,6 +183,15 @@ class SiftViewModel(
     private var launchDeckJob: Job? = null
     private var pendingQuickSprintLaunch: Boolean = false
     private var mediaById: Map<Long, MediaItem> = emptyMap()
+    private var autopilotDeckIds: Set<Long>? = null
+    @Volatile
+    private var protectedIds: Set<Long> = emptySet()
+    @Volatile
+    private var autopilotTargetBytes: Long = AUTOPILOT_ONE_GB
+    @Volatile
+    private var autopilotMode: CleanupMode = CleanupMode.BALANCED
+    @Volatile
+    private var autopilotExcluded: Set<CleanupCategory> = emptySet()
     private var lastAlbumUndo: AlbumUndoState? = null
     private var lastBatchUndo: BatchUndoState? = null
     private var lastRefreshRequestMs: Long = 0L
@@ -231,6 +255,8 @@ class SiftViewModel(
                 rawDecisions - restoredOutsideIds
             }
             val storedInsights = triageStore.getAllInsights()
+            val storedProtectedIds = triageStore.getProtectedIds()
+            protectedIds = storedProtectedIds
             val committedBytes = triageStore.getTotalCommittedReclaimedBytes()
             val weekly = reloadWeeklyStats()
 
@@ -247,6 +273,7 @@ class SiftViewModel(
                         phoneTrashMedia = phoneTrash,
                         decisions = storedDecisions,
                         insights = storedInsights,
+                        protectedIds = storedProtectedIds,
                         weeklyStats = weekly,
                         totalCommittedReclaimedBytes = committedBytes
                     ),
@@ -441,15 +468,24 @@ class SiftViewModel(
         launchDeckJob = viewModelScope.launch {
             val state = _uiState.value
             val deck = withContext(computeDispatcher) {
-                val baseDeck = MissionClassifier.filterItemsForMission(
-                    mission = mission,
-                    items = state.allMedia,
-                    insights = state.insights,
-                    decisions = state.decisions,
-                    similarClusters = state.similarClusters,
-                    nowMs = nowProvider(),
-                    zoneId = zoneId
-                )
+                val baseDeck = if (mission.type == MissionType.AUTOPILOT_PLAN) {
+                    val plannedIds = autopilotDeckIds.orEmpty()
+                    state.allMedia.filter { item ->
+                        item.id in plannedIds &&
+                            state.decisions[item.id] == null &&
+                            !ProtectionEngine.isHardProtected(item, protectedIds, state.settings.protectedFolders)
+                    }
+                } else {
+                    MissionClassifier.filterItemsForMission(
+                        mission = mission,
+                        items = state.allMedia,
+                        insights = state.insights,
+                        decisions = state.decisions,
+                        similarClusters = state.similarClusters,
+                        nowMs = nowProvider(),
+                        zoneId = zoneId
+                    )
+                }
                 MissionClassifier.applyDeckFilter(baseDeck, filter)
             }
             if (deck.isEmpty()) {
@@ -491,6 +527,7 @@ class SiftViewModel(
 
     fun closeFocusedStudio() {
         clearPendingUndo()
+        autopilotDeckIds = null
         _uiState.update {
             it.copy(
                 isSwipeDeckOpen = false,
@@ -503,6 +540,7 @@ class SiftViewModel(
 
     fun openBinFromDeck() {
         clearPendingUndo()
+        autopilotDeckIds = null
         _uiState.update {
             it.copy(
                 isSwipeDeckOpen = false,
@@ -638,10 +676,12 @@ class SiftViewModel(
             refreshWeeklyStatsAndWidget()
             scheduleBackgroundRecompute()
         }
-        val canUndo = transition.changedDeltas.isNotEmpty()
+        lastBatchUndo = BatchUndoState(
+            previousDecisions = matching.associate { it.id to state.decisions[it.id] }
+        )
         showBanner(
             "Moved ${matching.size} items to Bin",
-            actionLabel = if (canUndo) "Undo" else null
+            actionLabel = "Undo"
         )
     }
 
@@ -1276,6 +1316,92 @@ class SiftViewModel(
         viewModelScope.launch { settingsRepository.setAppLockDelay(delay) }
     }
 
+    fun setAutopilotOpen(open: Boolean) {
+        _uiState.update { it.copy(isAutopilotOpen = open) }
+        if (open) scheduleBackgroundRecompute()
+    }
+
+    fun updateAutopilotTarget(targetBytes: Long) {
+        val clean = targetBytes.coerceAtLeast(0L)
+        autopilotTargetBytes = clean
+        _uiState.update { it.copy(autopilotTargetBytes = clean) }
+        scheduleBackgroundRecompute()
+    }
+
+    fun updateAutopilotMode(mode: CleanupMode) {
+        autopilotMode = mode
+        _uiState.update { it.copy(autopilotMode = mode) }
+        scheduleBackgroundRecompute()
+    }
+
+    fun toggleAutopilotCategory(category: CleanupCategory) {
+        val next = _uiState.value.autopilotExcluded.toMutableSet()
+        if (!next.add(category)) next.remove(category)
+        val frozen = next.toSet()
+        autopilotExcluded = frozen
+        _uiState.update { it.copy(autopilotExcluded = frozen) }
+        scheduleBackgroundRecompute()
+    }
+
+    fun toggleProtectedFolder(folder: String) {
+        val clean = folder.trim()
+        if (clean.isEmpty()) return
+        val current = _uiState.value.settings.protectedFolders
+        val next = if (current.any { it.equals(clean, ignoreCase = true) }) {
+            current.filterNot { it.equals(clean, ignoreCase = true) }.toSet()
+        } else {
+            current + clean
+        }
+        _uiState.update { it.copy(settings = it.settings.copy(protectedFolders = next)) }
+        viewModelScope.launch {
+            settingsRepository.setProtectedFolders(next)
+            scheduleBackgroundRecompute()
+        }
+    }
+
+    fun setMediaProtected(mediaId: Long, protect: Boolean) {
+        val next = if (protect) protectedIds + mediaId else protectedIds - mediaId
+        protectedIds = next
+        _uiState.update { it.copy(protectedIds = next) }
+        viewModelScope.launch {
+            triageStore.setProtected(mediaId, protect)
+            scheduleBackgroundRecompute()
+            showBanner(if (protect) "Protected. Cleanup plans will skip it." else "Protection removed")
+        }
+    }
+
+    /** Opens a review deck with the current plan's selected items. Nothing is binned automatically. */
+    fun startAutopilotReview() {
+        val state = _uiState.value
+        val plan = state.cleanupPlan
+        if (plan.selectedItems.isEmpty()) {
+            showBanner("No safe items to review in this plan")
+            return
+        }
+        val safe = CleanupPlanner.filterStillSafe(
+            candidates = plan.selectedItems,
+            itemsById = mediaById,
+            decisions = state.decisions,
+            protectedIds = protectedIds,
+            protectedFolders = state.settings.protectedFolders
+        ).map { it.item }
+        if (safe.isEmpty()) {
+            showBanner("These items are already handled or protected")
+            return
+        }
+        autopilotDeckIds = safe.mapTo(HashSet(safe.size)) { it.id }
+        val mission = CleanupMission(
+            id = MISSION_AUTOPILOT_REVIEW,
+            type = MissionType.AUTOPILOT_PLAN,
+            title = "Autopilot review",
+            subtitle = "${safe.size} items · ${Formatters.formatBytes(safe.sumOf { it.sizeBytes })}",
+            itemCount = safe.size,
+            totalBytes = safe.sumOf { it.sizeBytes }
+        )
+        _uiState.update { it.copy(isAutopilotOpen = false) }
+        launchSwipeDeckForMission(mission, filter = DeckFilter())
+    }
+
     fun buildBackupJson(): String {
         val state = _uiState.value
         return BackupCodec.encode(state.decisions, state.settings)
@@ -1740,8 +1866,23 @@ class SiftViewModel(
             items = activeMedia,
             decisions = decisions
         )
+        val plan = CleanupPlanner.build(
+            items = activeMedia,
+            insights = insights,
+            decisions = decisions,
+            similarClusters = clusters,
+            protectedIds = protectedIds,
+            protectedFolders = _uiState.value.settings.protectedFolders,
+            nowMs = now,
+            request = CleanupRequest(
+                targetBytes = autopilotTargetBytes,
+                mode = autopilotMode,
+                excludedCategories = autopilotExcluded
+            )
+        )
 
         return DerivedGallerySnapshot(
+            cleanupPlan = plan,
             similarClusters = clusters,
             activeSimilarClusters = activeClusters,
             missions = missions,
@@ -1762,6 +1903,7 @@ class SiftViewModel(
         state: SiftUiState,
         snapshot: DerivedGallerySnapshot
     ): SiftUiState = state.copy(
+        cleanupPlan = snapshot.cleanupPlan,
         similarClusters = snapshot.similarClusters,
         activeSimilarClusters = snapshot.activeSimilarClusters,
         missions = snapshot.missions,
@@ -1776,6 +1918,10 @@ class SiftViewModel(
         totalKeptCount = snapshot.totalKeptCount,
         totalMaybeCount = snapshot.totalMaybeCount
     )
+
+    companion object {
+        const val AUTOPILOT_ONE_GB: Long = 1L shl 30
+    }
 
     class Factory(
         private val galleryDataSource: GalleryDataSource,

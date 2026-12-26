@@ -90,6 +90,7 @@ import com.sohail.sift.ui.components.SaveToAlbumSheet
 import com.sohail.sift.ui.components.ShareOptionsSheet
 import com.sohail.sift.ui.components.SiftSounds
 import com.sohail.sift.ui.components.SiftBottomBar
+import com.sohail.sift.ui.screens.AutopilotSheet
 import com.sohail.sift.ui.screens.BinReviewScreen
 import com.sohail.sift.ui.screens.HomeHubScreen
 import com.sohail.sift.ui.screens.PermissionOnboardingScreen
@@ -367,6 +368,7 @@ fun SiftAppRoot(
         state.pendingShareItem == null &&
         state.albumPickerTargetItems.isEmpty() &&
         !state.isSettingsOpen &&
+        !state.isAutopilotOpen &&
         !state.isSavingToAlbum &&
         !state.isSimilarCompareOpen
 
@@ -497,7 +499,8 @@ fun SiftAppRoot(
                                 onRefresh = viewModel::refreshLibrary,
                                 onGrantMoreAccess = {
                                     permissionLauncher.launch(PermissionManager.requiredMediaPermissions())
-                                }
+                                },
+                                onOpenAutopilot = { viewModel.setAutopilotOpen(true) }
                             )
                         }
                         "bin" -> {
@@ -573,7 +576,11 @@ fun SiftAppRoot(
                 onSaveToAlbum = { viewModel.openAlbumPicker(listOf(detailItem)) },
                 onBinSameFolder = if (detailItem.bucketName.isNotBlank()) {
                     { viewModel.binRemainingFromSameFolder(detailItem) }
-                } else null
+                } else null,
+                isProtected = detailItem.id in state.protectedIds,
+                onToggleProtect = {
+                    viewModel.setMediaProtected(detailItem.id, detailItem.id !in state.protectedIds)
+                }
             )
         }
 
@@ -626,6 +633,21 @@ fun SiftAppRoot(
                     viewModel.saveTargetsToAlbum(albumName, moveAfterCopy)
                 },
                 onDismiss = viewModel::closeAlbumPicker
+            )
+        }
+
+        if (state.isAutopilotOpen) {
+            AutopilotSheet(
+                state = state,
+                galleryFolders = state.folderSummaries.map { it.bucketName }.ifEmpty {
+                    state.allMedia.map { it.bucketName }.filter { it.isNotBlank() }.distinct().sorted()
+                },
+                onSelectTarget = viewModel::updateAutopilotTarget,
+                onSelectMode = viewModel::updateAutopilotMode,
+                onToggleCategory = viewModel::toggleAutopilotCategory,
+                onToggleProtectedFolder = viewModel::toggleProtectedFolder,
+                onStartReview = viewModel::startAutopilotReview,
+                onDismiss = { viewModel.setAutopilotOpen(false) }
             )
         }
 

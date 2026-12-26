@@ -2,11 +2,20 @@ package com.sohail.sift.data.model
 
 /**
  * Offline OCR-derived semantic category for screenshots.
+ *
+ * Payment receipts and notes are kept separate from temporary OTP codes so that
+ * financial records and important documents are never treated as disposable.
  */
 enum class ScreenshotCategory {
     UNKNOWN,
     NONE,
-    RECEIPT_OTP,
+
+    /** Screenshot that contains a temporary verification / one-time password code. */
+    OTP_CODE,
+
+    /** Transaction receipt, invoice, bank confirmation, ticket or other payment record. */
+    PAYMENT_RECEIPT,
+
     MEME_QUOTE,
     NOTES_DOC
 }

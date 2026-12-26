@@ -19,6 +19,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderDelete
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,7 +60,9 @@ fun PhotoDetailSheet(
     onMoveToBin: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
     onSaveToAlbum: (() -> Unit)? = null,
-    onBinSameFolder: (() -> Unit)? = null
+    onBinSameFolder: (() -> Unit)? = null,
+    isProtected: Boolean = false,
+    onToggleProtect: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -159,6 +163,25 @@ fun PhotoDetailSheet(
                     "Focus & Exposure",
                     "Sharpness ${insight.sharpnessScore.toInt()} • Luma ${insight.meanBrightness.toInt()}/255"
                 )
+            }
+
+            if (onToggleProtect != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = onToggleProtect,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = if (isProtected) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isProtected) "Protected · tap to remove protection" else "Protect from cleanup plans",
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
             if (onKeep != null || onMoveToBin != null || onSaveToAlbum != null || onBinSameFolder != null) {

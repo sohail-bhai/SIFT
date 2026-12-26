@@ -18,6 +18,10 @@ import kotlinx.coroutines.withContext
  */
 interface TriageStore {
     suspend fun getAllDecisions(): Map<Long, TriageDecision>
+
+    /** Media IDs the user explicitly protected. Defaults keep older test doubles compatible. */
+    suspend fun getProtectedIds(): Set<Long> = emptySet()
+    suspend fun setProtected(mediaId: Long, isProtected: Boolean) {}
     suspend fun getRecentDecisionLog(sinceMs: Long): List<DecisionLogEntry>
     suspend fun getTotalCommittedReclaimedBytes(): Long
     suspend fun upsertDecision(mediaId: Long, decision: TriageDecision, sizeBytes: Long, timestampMs: Long)
@@ -47,11 +51,12 @@ interface TriageStore {
 }
 
 private const val DB_NAME = "sift_triage.db"
-private const val DB_VERSION = 3
+private const val DB_VERSION = 4
 
 private const val TABLE_DECISIONS = "triage_decisions"
 private const val TABLE_INSIGHTS = "media_insights"
 private const val TABLE_DECISION_LOG = "decision_log"
+private const val TABLE_PROTECTED = "protected_media"
 
 class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -80,6 +85,7 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
             """.trimIndent()
         )
         createDecisionLogTable(db)
+        createProtectedTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -95,6 +101,20 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
                     "SELECT media_id, decision, size_bytes, updated_at_ms FROM $TABLE_DECISIONS"
             )
         }
+        if (oldVersion < 4) {
+            createProtectedTable(db)
+        }
+    }
+
+    private fun createProtectedTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_PROTECTED (
+                media_id INTEGER PRIMARY KEY,
+                protected_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createDecisionLogTable(db: SQLiteDatabase) {
@@ -278,6 +298,28 @@ class SqliteTriageStore(private val dbHelper: SiftDatabaseHelper) : TriageStore 
         } finally {
             db.endTransaction()
         }
+    }
+
+    override suspend fun getProtectedIds(): Set<Long> = withContext(Dispatchers.IO) {
+        val result = HashSet<Long>()
+        dbHelper.readableDatabase.rawQuery("SELECT media_id FROM $TABLE_PROTECTED", null).use { cursor ->
+            while (cursor.moveToNext()) result.add(cursor.getLong(0))
+        }
+        result
+    }
+
+    override suspend fun setProtected(mediaId: Long, isProtected: Boolean) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        if (isProtected) {
+            val values = ContentValues().apply {
+                put("media_id", mediaId)
+                put("protected_at_ms", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict(TABLE_PROTECTED, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        } else {
+            db.delete(TABLE_PROTECTED, "media_id = ?", arrayOf(mediaId.toString()))
+        }
+        Unit
     }
 
     override suspend fun clearNonCommittedDecisions() = withContext(Dispatchers.IO) {

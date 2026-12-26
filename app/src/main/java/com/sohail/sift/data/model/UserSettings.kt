@@ -44,5 +44,6 @@ data class UserSettings(
     val blockScreenshots: Boolean = false,
     val weeklyGoal: Int = 50,
     val appLockDelay: AppLockDelay = AppLockDelay.IMMEDIATE,
-    val albumLastSavedUris: Map<String, String> = emptyMap()
+    val albumLastSavedUris: Map<String, String> = emptyMap(),
+    val protectedFolders: Set<String> = emptySet()
 )

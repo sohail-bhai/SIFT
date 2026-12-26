@@ -4,18 +4,31 @@ import com.sohail.sift.data.model.ScreenshotCategory
 
 /**
  * Pure Kotlin classifier mapping offline OCR text into actionable screenshot categories.
+ *
+ * Safety rule: payment receipts, invoices, bank confirmations and tickets are classified as
+ * PAYMENT_RECEIPT. They are never classified as disposable. Only screenshots that contain a
+ * temporary verification code are classified as OTP_CODE.
  */
 object ScreenshotTextClassifier {
 
-    private val RECEIPT_KEYWORDS = listOf(
+    private val STRONG_OTP_KEYWORDS = listOf(
         "otp", "one time password", "one-time password", "verification code",
-        "security code", "upi", "utr", "paid to", "payment successful",
-        "payment failed", "transaction id", "txn id", "txnid", "order #",
+        "verification pin", "authentication code", "login code", "security code",
+        "do not share this code", "do not share the code"
+    )
+
+    private val RECEIPT_KEYWORDS = listOf(
+        "paid to", "utr", "transaction id", "txn id", "txnid", "order #",
         "order id", "invoice", "tax invoice", "receipt", "delivered",
         "out for delivery", "tracking id", "tracking number", "boarding pass",
         "pnr", "debited", "credited", "gpay", "google pay", "phonepe",
-        "paytm", "bhim", "inr", "rs.", "amount paid", "total payable",
-        "expires in", "valid for"
+        "paytm", "bhim", "amount paid", "total payable", "refund", "cashback",
+        "payment successful", "payment failed", "transaction successful"
+    )
+
+    private val PAYMENT_CONTEXT_WORDS = listOf(
+        "paid", "payment", "upi", "amount", "order", "invoice", "receipt", "bill",
+        "txn", "transaction", "debited", "credited", "balance"
     )
 
     private val CURRENCY_AMOUNT_REGEX = Regex("(?:₹|inr|rs\\.?)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?")
@@ -39,13 +52,21 @@ object ScreenshotTextClassifier {
 
         val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
-        val hasReceiptKeyword = RECEIPT_KEYWORDS.any { text.contains(it) }
-        val hasCurrency = CURRENCY_AMOUNT_REGEX.containsMatchIn(text)
-        val hasOtpContext = OTP_CODE_REGEX.containsMatchIn(text) &&
-            (text.contains("code") || text.contains("verify") || text.contains("login") || text.contains("otp"))
+        val hasOtpKeyword = STRONG_OTP_KEYWORDS.any { text.contains(it) }
+        val hasOtpCode = OTP_CODE_REGEX.containsMatchIn(text)
+        // An explicit OTP word is enough. Otherwise the keyword must come with a visible code.
+        if (hasOtpKeyword && (hasOtpCode || text.contains("otp") || text.contains("code"))) {
+            return ScreenshotCategory.OTP_CODE
+        }
 
-        if (hasReceiptKeyword || hasOtpContext || (hasCurrency && lines.size >= 2)) {
-            return ScreenshotCategory.RECEIPT_OTP
+        val hasCurrency = CURRENCY_AMOUNT_REGEX.containsMatchIn(text)
+        val hasReceiptKeyword = RECEIPT_KEYWORDS.any { text.contains(it) }
+        val hasPaymentContext = PAYMENT_CONTEXT_WORDS.any { text.contains(it) }
+        if (hasReceiptKeyword ||
+            (hasCurrency && hasPaymentContext) ||
+            (hasCurrency && lines.size >= 2)
+        ) {
+            return ScreenshotCategory.PAYMENT_RECEIPT
         }
 
         val hasNotesKeyword = NOTES_KEYWORDS.any { text.contains(it) }

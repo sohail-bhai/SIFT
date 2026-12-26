@@ -44,6 +44,7 @@ interface SettingsRepository {
     suspend fun setAlbumCover(album: String, uriString: String?) {}
     suspend fun setAppLockDelay(delay: AppLockDelay) {}
     suspend fun replaceAllSettings(settings: UserSettings) {}
+    suspend fun setProtectedFolders(folders: Set<String>) {}
 }
 
 class DataStoreSettingsRepository(private val context: Context) : SettingsRepository {
@@ -73,7 +74,14 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
         val WEEKLY_GOAL = intPreferencesKey("weekly_goal")
         val ALBUM_COVERS = stringPreferencesKey("album_last_saved_uris")
         val APP_LOCK_DELAY = stringPreferencesKey("app_lock_delay")
+        val PROTECTED_FOLDERS = stringPreferencesKey("protected_folders")
     }
+
+    private fun decodeFolders(raw: String?): Set<String> =
+        raw.orEmpty().split('\n').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    private fun encodeFolders(folders: Set<String>): String =
+        folders.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
 
     private fun decodeAlbumCovers(raw: String?): Map<String, String> {
         if (raw.isNullOrBlank()) return emptyMap()
@@ -132,7 +140,8 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             appLockDelay = runCatching {
                 AppLockDelay.valueOf(prefs[Keys.APP_LOCK_DELAY] ?: AppLockDelay.IMMEDIATE.name)
             }.getOrDefault(AppLockDelay.IMMEDIATE),
-            albumLastSavedUris = decodeAlbumCovers(prefs[Keys.ALBUM_COVERS])
+            albumLastSavedUris = decodeAlbumCovers(prefs[Keys.ALBUM_COVERS]),
+            protectedFolders = decodeFolders(prefs[Keys.PROTECTED_FOLDERS])
         )
     }
 
@@ -249,6 +258,11 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             prefs[Keys.WEEKLY_GOAL] = settings.weeklyGoal.coerceIn(10, 500)
             prefs[Keys.APP_LOCK_DELAY] = settings.appLockDelay.name
             prefs[Keys.ALBUM_COVERS] = encodeAlbumCovers(settings.albumLastSavedUris)
+            prefs[Keys.PROTECTED_FOLDERS] = encodeFolders(settings.protectedFolders)
         }
+    }
+
+    override suspend fun setProtectedFolders(folders: Set<String>) {
+        context.settingsDataStore.edit { it[Keys.PROTECTED_FOLDERS] = encodeFolders(folders) }
     }
 }
