@@ -45,6 +45,7 @@ interface SettingsRepository {
     suspend fun setAppLockDelay(delay: AppLockDelay) {}
     suspend fun replaceAllSettings(settings: UserSettings) {}
     suspend fun setProtectedFolders(folders: Set<String>) {}
+    suspend fun setScreenshotIndexEnabled(enabled: Boolean) {}
 }
 
 class DataStoreSettingsRepository(private val context: Context) : SettingsRepository {
@@ -75,6 +76,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
         val ALBUM_COVERS = stringPreferencesKey("album_last_saved_uris")
         val APP_LOCK_DELAY = stringPreferencesKey("app_lock_delay")
         val PROTECTED_FOLDERS = stringPreferencesKey("protected_folders")
+        val SCREENSHOT_INDEX = booleanPreferencesKey("screenshot_index_enabled")
     }
 
     private fun decodeFolders(raw: String?): Set<String> =
@@ -141,7 +143,8 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
                 AppLockDelay.valueOf(prefs[Keys.APP_LOCK_DELAY] ?: AppLockDelay.IMMEDIATE.name)
             }.getOrDefault(AppLockDelay.IMMEDIATE),
             albumLastSavedUris = decodeAlbumCovers(prefs[Keys.ALBUM_COVERS]),
-            protectedFolders = decodeFolders(prefs[Keys.PROTECTED_FOLDERS])
+            protectedFolders = decodeFolders(prefs[Keys.PROTECTED_FOLDERS]),
+            screenshotIndexEnabled = prefs[Keys.SCREENSHOT_INDEX] ?: false
         )
     }
 
@@ -259,10 +262,15 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             prefs[Keys.APP_LOCK_DELAY] = settings.appLockDelay.name
             prefs[Keys.ALBUM_COVERS] = encodeAlbumCovers(settings.albumLastSavedUris)
             prefs[Keys.PROTECTED_FOLDERS] = encodeFolders(settings.protectedFolders)
+            prefs[Keys.SCREENSHOT_INDEX] = settings.screenshotIndexEnabled
         }
     }
 
     override suspend fun setProtectedFolders(folders: Set<String>) {
         context.settingsDataStore.edit { it[Keys.PROTECTED_FOLDERS] = encodeFolders(folders) }
+    }
+
+    override suspend fun setScreenshotIndexEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SCREENSHOT_INDEX] = enabled }
     }
 }

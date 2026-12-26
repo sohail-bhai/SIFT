@@ -45,5 +45,7 @@ data class UserSettings(
     val weeklyGoal: Int = 50,
     val appLockDelay: AppLockDelay = AppLockDelay.IMMEDIATE,
     val albumLastSavedUris: Map<String, String> = emptyMap(),
-    val protectedFolders: Set<String> = emptySet()
+    val protectedFolders: Set<String> = emptySet(),
+    /** Opt-in local Screenshot Intelligence index. Stores derived facts only, never RAW OCR or OTP digits. */
+    val screenshotIndexEnabled: Boolean = false
 )

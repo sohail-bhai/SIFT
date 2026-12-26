@@ -4,6 +4,7 @@ import android.app.Application
 import com.sohail.sift.data.analysis.MediaAnalysisCoordinator
 import com.sohail.sift.data.local.DataStoreSettingsRepository
 import com.sohail.sift.data.local.PendingTrashStore
+import com.sohail.sift.data.local.PrivacyShieldStore
 import com.sohail.sift.data.local.SettingsRepository
 import com.sohail.sift.data.local.SiftDatabaseHelper
 import com.sohail.sift.data.local.SqliteTriageStore
@@ -15,6 +16,11 @@ import com.sohail.sift.data.media.MediaStoreRepository
 import com.sohail.sift.data.media.MediaTrashManager
 import com.sohail.sift.data.media.TrashCoordinator
 import com.sohail.sift.widget.GlanceWidgetSync
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 class AppContainer(application: Application) {
     private val dbHelper: SiftDatabaseHelper by lazy { SiftDatabaseHelper(application) }
@@ -22,7 +28,7 @@ class AppContainer(application: Application) {
     val settingsRepository: SettingsRepository by lazy { DataStoreSettingsRepository(application) }
     val galleryDataSource: GalleryDataSource by lazy { MediaStoreRepository(application) }
     val trashCoordinator: TrashCoordinator by lazy { MediaTrashManager(application) }
-    val mediaAnalyzer: MediaAnalyzer by lazy { MediaAnalysisCoordinator(application, triageStore) }
+    val mediaAnalyzer: MediaAnalyzer by lazy { MediaAnalysisCoordinator(application, triageStore, settingsRepository) }
     val widgetSync: WidgetSync by lazy { GlanceWidgetSync(application) }
     val pendingTrashStore: PendingTrashStore by lazy { PendingTrashStore(application) }
 }
@@ -34,5 +40,12 @@ class SiftApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // Keep a synchronous copy of the privacy-shield choice for the first frame in onCreate.
+        val app = this
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            container.settingsRepository.settingsFlow.collect { settings ->
+                PrivacyShieldStore.setSecureEnabled(app, settings.blockScreenshots || settings.appLockEnabled)
+            }
+        }
     }
 }

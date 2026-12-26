@@ -35,7 +35,9 @@ import androidx.compose.ui.unit.dp
 import com.sohail.sift.domain.CleanupCategory
 import com.sohail.sift.domain.CleanupMode
 import com.sohail.sift.domain.CleanupPlan
+import com.sohail.sift.domain.CleanupSimulationOption
 import com.sohail.sift.domain.Formatters
+import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.ui.viewmodel.SiftUiState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -48,6 +50,9 @@ fun AutopilotSheet(
     onToggleCategory: (CleanupCategory) -> Unit,
     onToggleProtectedFolder: (String) -> Unit,
     onStartReview: () -> Unit,
+    onSavePlan: () -> Unit,
+    onLoadSavedPlan: (SavedCleanupPlan) -> Unit,
+    onDeleteSavedPlan: (SavedCleanupPlan) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -168,6 +173,24 @@ fun AutopilotSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             Spacer(modifier = Modifier.height(10.dp))
             Text(
+                text = "Compare options (simulator)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Each option runs the same safe planner with a different request. No item is counted twice in an option.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            for (option in state.simulatorOptions) {
+                SimulatorOptionRow(option)
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
                 text = "Categories",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
@@ -248,6 +271,44 @@ fun AutopilotSheet(
                 }
             }
 
+            if (state.savedPlans.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Saved plans",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Loaded plans are checked again against current protection and decisions.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                for (saved in state.savedPlans) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = saved.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${saved.candidateIds.size} items · ${Formatters.formatBytes(saved.savedBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { onLoadSavedPlan(saved) }) { Text("Load") }
+                        TextButton(onClick = { onDeleteSavedPlan(saved) }) { Text("Delete") }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
             Button(
                 onClick = onStartReview,
@@ -266,6 +327,16 @@ fun AutopilotSheet(
                     fontWeight = FontWeight.SemiBold
                 )
             }
+            if (plan.reviewCount > 0) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onSavePlan,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Save this plan")
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Sift never trashes files automatically. Review opens a swipe deck. Bin items stay in Sift until you confirm Android's trash dialog.",
@@ -283,6 +354,45 @@ fun AutopilotSheet(
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                 Text("Browse the gallery normally instead")
             }
+        }
+    }
+}
+
+@Composable
+private fun SimulatorOptionRow(option: CleanupSimulationOption) {
+    val plan = option.plan
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = option.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "${Formatters.formatBytes(plan.selectedBytes)} · ${plan.reviewCount} items",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Text(
+            text = option.detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (plan.shortfallBytes > 0L) {
+            Text(
+                text = "${Formatters.formatBytes(plan.shortfallBytes)} short of target with these settings",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
         }
     }
 }

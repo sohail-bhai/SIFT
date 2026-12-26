@@ -1,72 +1,81 @@
 # Sift — Project State
 
-Updated: 2026-12-26. Branch: `main`. HEAD: `45405b0`. Uncommitted work: this phase's changes (see "Changed files"). Remote: `origin` → https://github.com/sohail-bhai/SIFT.git. **Nothing was pushed.**
+Updated: 2026-12-26 (second continuation). Branch: `main`. Previous commit: `33e9679`. Remote: `origin` → https://github.com/sohail-bhai/SIFT.git. **Nothing was pushed.**
 
 ## Release group / phase
 
-- Release group: **A — Trustworthy Foundation** (Phase 1 + start of Phase 2/3), moving into Release B.
-- Completed phases: 0 (audit + baseline), 1 (critical fixes verified in code + screenshot safety split + same-folder undo), 2 (partial: protection + planner live in derived snapshot; existing incremental cache audited), 3 (v1 Storage Autopilot planner + UI + review deck).
+- Release group: **A — Trustworthy Foundation** (done) → **B — Signature Product** (most items done in this phase) → **C/D/E** remain planned.
+- Completed in this phase (all 10 tasks from the previous `NEXT_TASK.md`, except device-only benchmark measurement):
+  1. Byte-identical duplicate engine (size → head/tail probe → full SHA-256), digest cache, "Verified identical copies" plan category, planner keeper + protection, fresh-digest revalidation before review, incremental analysis wiring.
+  2. Backup format v2 with protected IDs + protected folders + screenshot-index flag; v1 files still decode.
+  3. `FLAG_SECURE` applied in `MainActivity.onCreate` before the first frame (startup mirror) + deck actions frozen while an album save is running.
+  4. Weekly stats compensation tests (swipe, undo, restore, reset, committed trash; fake store mirrors SQLite log rules).
+  5. Analysis cache hygiene: prune orphan insight/digest/facts rows when access is FULL; `analysisVersion` on insights + DB column (old rows re-analyzed once); clipping ratios added (analysis version 2).
+  6. Screenshot Intelligence inbox: pure extractor (dates with locale formats, expiry/upcoming dates, amounts/currency, merchant, URLs, PNR/UTR/order/tracking refs; OTP digits never stored — boolean flag only), compact facts codec, sections (likely expired, upcoming, financial records, study material, needs review), opt-in local index setting, clearable index, inbox sheet with copy facts / protect / calendar intent / link-open confirm.
+  7. Cleanup Simulator (5 hypothetical plans via the real planner, per-option comparisons) + saved plans (SQLite, revalidated on load, load/delete in Autopilot sheet).
+  8. Best Shot engine: sharpness, exposure, highlight/shadow clipping, resolution, original-vs-chat-copy score with reasons, multiple suggestions, manual override via existing compare keep toggles; shown in Similar compare.
+  9. Synthetic 4,000-item fixture test (JVM correctness/anti-quadratic sanity; NOT a device benchmark — real benchmark still blocked).
+  10. Docs/CI polish: Play listing draft, Data Safety draft, release checklist, attribution, README/PRIVACY/CHANGELOG and all state docs updated.
 
-## Completed work this session
-
-1. Phase 0: repository preflight, `AUDIT_REPORT.md` revalidated line-by-line, baseline Gradle checks (compile, unit tests, lint, assemble) run and recorded, 5 audit docs + 8 state docs created.
-2. Screenshot classification safety: split `RECEIPT_OTP` into `OTP_CODE` and `PAYMENT_RECEIPT`; classifier rewritten; mission renamed to `OTP_CODES` ("Old OTP Codes"); receipts/documents excluded from disposable mission, Quick Sprint boost removed for payment receipts; labels updated; regression tests added.
-3. Protection layer v1: `ProtectionEngine` (HARD/SOFT/REVIEW), `protected_media` SQLite table (schema v4), `UserSettings.protectedFolders` + DataStore key, details-sheet protect toggle, folder chips in Autopilot, plan + review-deck enforcement.
-4. Storage Autopilot v1: `CleanupPlanner` (targets, modes, exclusions, risk ordering, retained-copy invariant, no double counting, shortfall warning, revalidation), `CleanupPlan` in `SiftUiState` via derived snapshot, `AutopilotSheet` UI, Home card, ViewModel actions, review deck via `MissionType.AUTOPILOT_PLAN`, input gating.
-5. Same-folder Bin now stores undo state for all matching items (including non-deck).
-6. CI workflow added (`.github/workflows/android.yml`), README, privacy policy, changelog.
-
-## Verified build status (final run)
+## Verified build status (final run — see docs/TEST_RESULTS.md)
 
 | Check | Result |
 |---|---|
 | `:app:compileDebugKotlin` | Passed |
-| `:app:testDebugUnitTest` | Passed — 9 suites, 61 tests, 0 failures, 0 skipped |
-| `:app:lintDebug` | Passed — 0 errors, 22 warnings, 1 hint (re-run after the final `HomeHubScreen` parameter-order fix) |
-| `:app:assembleDebug` | Passed |
+| `:app:testDebugUnitTest` | Passed — 14 suites, 91 tests, 0 failures, 0 skipped |
+| `:app:lintDebug` | Passed — 0 errors, 22 warnings (dependency version notices only), 1 hint |
+| `:app:assembleDebug` | Passed (4 ABI splits) |
 | `:app:assembleDebugAndroidTest` | Passed (compile only) |
 | `:app:assembleRelease` | Passed (unsigned; no `keystore.properties`) |
 
 ## Active work
 
-- None mid-edit. Next work is listed in `NEXT_TASK.md`.
+- None mid-edit. Next work is listed in `NEXT_TASK.md` (Release C/D items).
 
-## Remaining work
+## Remaining work (not built yet — see IMPLEMENTATION_ROADMAP.md)
 
-See `IMPLEMENTATION_ROADMAP.md`. High-value next: byte-identical digest pipeline + "Verified identical copies" plan category, saved plans, cleanup simulator, screenshot extraction/inbox, backup v2 including protection, `FLAG_SECURE` in `onCreate`, deck lock during album save, weekly-stats undo/reset tests, performance benchmarks, ML fixture evaluation.
+- Release C: deterministic natural-language search + metadata/OCR-fact search, smart rule-based collections, optional preference learning, video keyframe/trim intelligence, pixel-redaction privacy inspector, share-flow text/QR detection.
+- Release D: Gallery Time Machine snapshots, SIFT Radar notifications/forecast, Gallery Wrapped image export, design/motion/reduced-motion pass, accessibility (TalkBack labels, ring semantics, large fonts, landscape), Baseline Profiles + Macrobenchmark on a device.
+- Release E: device validation matrix, synthetic OCR/duplicate evaluation sets, signed release with owner keystore, Play submission.
 
-## Changed / new files (this session)
+## Changed / new files (this phase)
 
-New:
-- `app/src/main/java/com/sohail/sift/domain/ProtectionEngine.kt`
-- `app/src/main/java/com/sohail/sift/domain/CleanupPlanner.kt`
-- `app/src/main/java/com/sohail/sift/ui/screens/AutopilotSheet.kt`
-- `app/src/test/java/com/sohail/sift/domain/StorageAutopilotTest.kt`
-- `docs/*` (13 files), `README.md`, `PRIVACY.md`, `CHANGELOG.md`, `.github/workflows/android.yml`
+New main sources:
+- `domain/ExactDuplicateFinder.kt`, `domain/BestShotEngine.kt`, `domain/ScreenshotExtractor.kt`, `domain/CleanupSimulator.kt`
+- `data/local/PrivacyShieldStore.kt`, `ui/screens/ScreenshotInboxSheet.kt`
 
-Modified:
-- `data/model/MediaInsight.kt` (enum split), `data/model/CleanupMission.kt` (`OTP_CODES`, `AUTOPILOT_PLAN`), `data/model/UserSettings.kt` (`protectedFolders`)
-- `domain/ScreenshotTextClassifier.kt` (rewritten)
-- `data/analysis/MissionClassifier.kt` (OTP-only mission, `isDisposableOtp`, AUTOPILOT filter)
-- `data/local/TriageRepository.kt` (protected table, schema v4, interface defaults)
-- `data/local/SettingsStore.kt` (`protectedFolders` key + setter + backup restore)
-- `ui/viewmodel/SiftViewModel.kt` (protected IDs, cleanup plan in snapshot, Autopilot actions, review deck, same-folder undo)
-- `MainActivity.kt` (Autopilot sheet, input gate, detail protect toggle)
-- `ui/screens/HomeHubScreen.kt` (Autopilot card + callback)
-- `ui/components/PhotoDetailSheet.kt` (protect button)
-- `ui/components/SwipeablePhotoCard.kt` (category labels)
-- `app/src/test/.../NewFeaturesLogicTest.kt`, `app/src/test/.../SiftViewModelTest.kt` (updated expectations, fake protection support, new test)
+New tests:
+- `domain/ExactDuplicateFinderTest.kt` (8), `domain/ScreenshotExtractorTest.kt` (7), `domain/BestShotEngineTest.kt` (4), `domain/CleanupSimulatorTest.kt` (3), `domain/PerformanceFixtureTest.kt` (1)
+
+Modified main sources:
+- `data/model/MediaInsight.kt` (clipping ratios, analysis version), `data/model/UserSettings.kt` (`screenshotIndexEnabled`)
+- `data/analysis/ImageQualityAnalyzer.kt` (clipping ratios), `data/analysis/MediaAnalysisCoordinator.kt` (digests, facts, version, batching)
+- `data/local/TriageRepository.kt` (schema v5: digest/facts/saved-plan tables, new insight columns, pruning, saved plans)
+- `data/local/SettingsStore.kt` (screenshot-index setting), `data/media/MediaContracts.kt` (digest read, analyzer params), `data/media/MediaStoreRepository.kt` (`readExactDigest`)
+- `domain/CleanupPlanner.kt` (`VERIFIED_IDENTICAL`, keeper selection, digest revalidation), `domain/BackupCodec.kt` (v2)
+- `SiftApplication.kt` (privacy-shield mirror, analyzer settings), `MainActivity.kt` (onCreate `FLAG_SECURE`, new sheets/callbacks)
+- `ui/viewmodel/SiftViewModel.kt` (digests/facts/inbox/simulator/saved plans, backup v2, deck lock, pruning)
+- `ui/screens/AutopilotSheet.kt`, `ui/screens/HomeHubScreen.kt`, `ui/screens/SettingsSheet.kt`, `ui/screens/SimilarCompareScreen.kt`
+- `ui/components` unchanged
+
+Modified tests: `FollowUpsLogicTest.kt` (backup v2 + v1), `SiftViewModelTest.kt` (accurate log-mirroring fake store + 6 new tests: weekly stats, album-save lock, verified-identical revalidation, backup v2, inbox, saved plans).
+
+New docs: `docs/PLAY_LISTING_DRAFT.md`, `docs/DATA_SAFETY_DRAFT.md`, `docs/RELEASE_CHECKLIST.md`, `docs/ATTRIBUTION.md`.
 
 ## Known failures / blockers
 
-- No device or emulator: all runtime behavior unverified.
+- No device or emulator: all runtime behavior (UI sheets, inbox, OCR, MediaStore trash, share, lock first frame, voice, sensors, widget, album save, digest reads on real files) unverified at runtime. All new UI has never been viewed.
 - No signing keystore: release APKs unsigned.
 - SDK 37 / Kotlin 2.5 unavailable: newest AndroidX versions cannot be adopted.
 - No push to GitHub without owner authorization.
+- Face ML, semantic embeddings, video frames: intentionally not built (no validated offline model/license; no fake ML).
 
-## Key decisions
+## Key decisions in this phase
 
-- Payment receipts are never disposable; cold DB values re-OCRed once under safe split categories.
-- Autopilot is estimate-only and opens a review deck; no automatic trashing.
-- Protected items and folders are hard-blocked in both planning and pre-review revalidation.
-- Mode "Thorough" only widens manual review categories; it never relaxes protection.
+- Verified identical copies require full SHA-256; probe only filters candidates. Size cap 256 MB per item.
+- Exact duplicate keeper: decided KEPT/FAVORITE copy first, else oldest copy; keeper is never a candidate.
+- Similar-cluster keeper is never a SIMILAR_COPY candidate, but independent single-item rules may still evaluate it.
+- Digest is re-read at review start; changed bytes drop the candidate from the deck.
+- Screenshot index is opt-in, stores derived facts only (never raw OCR text or OTP digits), clearable.
+- Saved plans store request + candidate IDs and are rebuilt/revalidated on load.
+- Deck decision actions are ignored while an album save is in progress.

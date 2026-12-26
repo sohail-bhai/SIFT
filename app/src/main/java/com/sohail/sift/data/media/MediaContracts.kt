@@ -3,6 +3,8 @@ package com.sohail.sift.data.media
 import com.sohail.sift.data.analysis.AnalysisProgress
 import com.sohail.sift.data.model.MediaInsight
 import com.sohail.sift.data.model.MediaItem
+import com.sohail.sift.domain.ExactDigest
+import com.sohail.sift.domain.ScreenshotFacts
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -27,6 +29,9 @@ interface GalleryDataSource {
 
     /** Deletes media rows/files that this app created (e.g. album copies) for Undo. */
     suspend fun deleteOwnedMedia(uriStrings: List<String>): Int = 0
+
+    /** Reads a fresh full SHA-256 of the item bytes for exact-duplicate revalidation. Null if unreadable. */
+    suspend fun readExactDigest(item: MediaItem): String? = null
 }
 
 data class RestoredMediaTimestamp(
@@ -49,6 +54,8 @@ interface TrashCoordinator {
 interface MediaAnalyzer {
     fun analyzeMissing(
         items: List<MediaItem>,
-        existingInsights: Map<Long, MediaInsight>
+        existingInsights: Map<Long, MediaInsight>,
+        existingDigests: Map<Long, ExactDigest> = emptyMap(),
+        existingFacts: Map<Long, ScreenshotFacts> = emptyMap()
     ): Flow<AnalysisProgress>
 }

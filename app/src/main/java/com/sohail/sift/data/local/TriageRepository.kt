@@ -8,18 +8,27 @@ import androidx.core.database.sqlite.transaction
 import com.sohail.sift.data.model.MediaInsight
 import com.sohail.sift.data.model.ScreenshotCategory
 import com.sohail.sift.data.model.TriageDecision
+import com.sohail.sift.domain.CleanupCategory
+import com.sohail.sift.domain.CleanupMode
 import com.sohail.sift.domain.DecisionLogEntry
+import com.sohail.sift.domain.ExactDigest
+import com.sohail.sift.domain.SavedCleanupPlan
+import com.sohail.sift.domain.ScreenshotFacts
+import com.sohail.sift.domain.ScreenshotFactsCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
  * Contract for persistent triage decisions and cached on-device image insights.
  * Abstracted behind an interface so ViewModels and workflows can be unit tested cleanly.
+ *
+ * Methods added after the first release have default implementations so existing test doubles
+ * and older callers keep working.
  */
 interface TriageStore {
     suspend fun getAllDecisions(): Map<Long, TriageDecision>
 
-    /** Media IDs the user explicitly protected. Defaults keep older test doubles compatible. */
+    /** Media IDs the user explicitly protected. */
     suspend fun getProtectedIds(): Set<Long> = emptySet()
     suspend fun setProtected(mediaId: Long, isProtected: Boolean) {}
     suspend fun getRecentDecisionLog(sinceMs: Long): List<DecisionLogEntry>
@@ -48,15 +57,38 @@ interface TriageStore {
     suspend fun getAllInsights(): Map<Long, MediaInsight>
     suspend fun upsertInsights(insights: List<MediaInsight>)
     suspend fun clearInsights()
+
+    /** Cached exact-content digests (see [ExactDigest]). */
+    suspend fun getAllDigests(): Map<Long, ExactDigest> = emptyMap()
+    suspend fun upsertDigests(digests: List<ExactDigest>) {}
+
+    /** Opt-in derived screenshot facts. Never contains raw OCR text or OTP digits. */
+    suspend fun getScreenshotFacts(): Map<Long, ScreenshotFacts> = emptyMap()
+    suspend fun upsertScreenshotFacts(facts: List<Pair<Long, ScreenshotFacts>>) {}
+    suspend fun clearScreenshotFacts() {}
+
+    /** Saved Autopilot plans. */
+    suspend fun getSavedPlans(): List<SavedCleanupPlan> = emptyList()
+    /** Inserts a plan and returns its row ID (or the same ID if it already exists). */
+    suspend fun savePlan(plan: SavedCleanupPlan): Long = plan.id
+    suspend fun deletePlan(planId: Long) {}
+
+    /** Drops cached rows for media IDs that are no longer in the gallery. */
+    suspend fun pruneInsights(validIds: Set<Long>) {}
+    suspend fun pruneDigests(validIds: Set<Long>) {}
+    suspend fun pruneScreenshotFacts(validIds: Set<Long>) {}
 }
 
 private const val DB_NAME = "sift_triage.db"
-private const val DB_VERSION = 4
+private const val DB_VERSION = 5
 
 private const val TABLE_DECISIONS = "triage_decisions"
 private const val TABLE_INSIGHTS = "media_insights"
 private const val TABLE_DECISION_LOG = "decision_log"
 private const val TABLE_PROTECTED = "protected_media"
+private const val TABLE_DIGESTS = "exact_digests"
+private const val TABLE_SCREENSHOT_FACTS = "screenshot_facts"
+private const val TABLE_SAVED_PLANS = "saved_cleanup_plans"
 
 class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -80,12 +112,18 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
                 sharpness_score REAL NOT NULL,
                 mean_brightness REAL NOT NULL,
                 is_analyzed INTEGER NOT NULL,
-                screenshot_category TEXT NOT NULL DEFAULT 'UNKNOWN'
+                screenshot_category TEXT NOT NULL DEFAULT 'UNKNOWN',
+                highlight_clipping REAL NOT NULL DEFAULT 0,
+                shadow_clipping REAL NOT NULL DEFAULT 0,
+                analysis_version INTEGER NOT NULL DEFAULT ${MediaInsight.CURRENT_ANALYSIS_VERSION}
             )
             """.trimIndent()
         )
         createDecisionLogTable(db)
         createProtectedTable(db)
+        createDigestsTable(db)
+        createScreenshotFactsTable(db)
+        createSavedPlansTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -104,6 +142,16 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         if (oldVersion < 4) {
             createProtectedTable(db)
         }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE $TABLE_INSIGHTS ADD COLUMN highlight_clipping REAL NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE $TABLE_INSIGHTS ADD COLUMN shadow_clipping REAL NOT NULL DEFAULT 0")
+            db.execSQL(
+                "ALTER TABLE $TABLE_INSIGHTS ADD COLUMN analysis_version INTEGER NOT NULL DEFAULT 1"
+            )
+            createDigestsTable(db)
+            createScreenshotFactsTable(db)
+            createSavedPlansTable(db)
+        }
     }
 
     private fun createProtectedTable(db: SQLiteDatabase) {
@@ -112,6 +160,49 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
             CREATE TABLE IF NOT EXISTS $TABLE_PROTECTED (
                 media_id INTEGER PRIMARY KEY,
                 protected_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createDigestsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_DIGESTS (
+                media_id INTEGER PRIMARY KEY,
+                size_bytes INTEGER NOT NULL,
+                date_modified_sec INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                probe TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createScreenshotFactsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_SCREENSHOT_FACTS (
+                media_id INTEGER PRIMARY KEY,
+                facts TEXT NOT NULL,
+                indexed_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createSavedPlansTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_SAVED_PLANS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                target_bytes INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                excluded_categories TEXT NOT NULL,
+                candidate_ids TEXT NOT NULL,
+                saved_bytes INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL
             )
             """.trimIndent()
         )
@@ -342,7 +433,8 @@ class SqliteTriageStore(private val dbHelper: SiftDatabaseHelper) : TriageStore 
         val result = HashMap<Long, MediaInsight>()
         val db = dbHelper.readableDatabase
         db.rawQuery(
-            "SELECT media_id, date_modified_sec, dhash, sharpness_score, mean_brightness, is_analyzed, screenshot_category FROM $TABLE_INSIGHTS",
+            "SELECT media_id, date_modified_sec, dhash, sharpness_score, mean_brightness, is_analyzed, " +
+                "screenshot_category, highlight_clipping, shadow_clipping, analysis_version FROM $TABLE_INSIGHTS",
             null
         ).use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow("media_id")
@@ -352,6 +444,9 @@ class SqliteTriageStore(private val dbHelper: SiftDatabaseHelper) : TriageStore 
             val brightCol = cursor.getColumnIndexOrThrow("mean_brightness")
             val analyzedCol = cursor.getColumnIndexOrThrow("is_analyzed")
             val catCol = cursor.getColumnIndex("screenshot_category")
+            val highlightCol = cursor.getColumnIndex("highlight_clipping")
+            val shadowCol = cursor.getColumnIndex("shadow_clipping")
+            val versionCol = cursor.getColumnIndex("analysis_version")
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
                 val category = if (catCol >= 0) {
@@ -367,7 +462,10 @@ class SqliteTriageStore(private val dbHelper: SiftDatabaseHelper) : TriageStore 
                     sharpnessScore = cursor.getDouble(sharpCol),
                     meanBrightness = cursor.getDouble(brightCol),
                     isAnalyzed = cursor.getInt(analyzedCol) == 1,
-                    screenshotCategory = category
+                    screenshotCategory = category,
+                    highlightClippingRatio = if (highlightCol >= 0) cursor.getDouble(highlightCol) else 0.0,
+                    shadowClippingRatio = if (shadowCol >= 0) cursor.getDouble(shadowCol) else 0.0,
+                    analysisVersion = if (versionCol >= 0) cursor.getInt(versionCol) else 1
                 )
             }
         }
@@ -388,6 +486,9 @@ class SqliteTriageStore(private val dbHelper: SiftDatabaseHelper) : TriageStore 
                     put("mean_brightness", insight.meanBrightness)
                     put("is_analyzed", if (insight.isAnalyzed) 1 else 0)
                     put("screenshot_category", insight.screenshotCategory.name)
+                    put("highlight_clipping", insight.highlightClippingRatio)
+                    put("shadow_clipping", insight.shadowClippingRatio)
+                    put("analysis_version", insight.analysisVersion)
                 }
                 db.insertWithOnConflict(TABLE_INSIGHTS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
             }
@@ -401,5 +502,173 @@ class SqliteTriageStore(private val dbHelper: SiftDatabaseHelper) : TriageStore 
         val db = dbHelper.writableDatabase
         db.delete(TABLE_INSIGHTS, null, null)
         Unit
+    }
+
+    override suspend fun getAllDigests(): Map<Long, ExactDigest> = withContext(Dispatchers.IO) {
+        val result = HashMap<Long, ExactDigest>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT media_id, size_bytes, date_modified_sec, sha256, probe FROM $TABLE_DIGESTS",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                result[id] = ExactDigest(
+                    mediaId = id,
+                    sizeBytes = cursor.getLong(1),
+                    dateModifiedSec = cursor.getLong(2),
+                    sha256 = cursor.getString(3).orEmpty(),
+                    probe = cursor.getString(4).orEmpty()
+                )
+            }
+        }
+        result
+    }
+
+    override suspend fun upsertDigests(digests: List<ExactDigest>) = withContext(Dispatchers.IO) {
+        if (digests.isEmpty()) return@withContext
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            for (digest in digests) {
+                val values = ContentValues().apply {
+                    put("media_id", digest.mediaId)
+                    put("size_bytes", digest.sizeBytes)
+                    put("date_modified_sec", digest.dateModifiedSec)
+                    put("sha256", digest.sha256)
+                    put("probe", digest.probe)
+                }
+                db.insertWithOnConflict(TABLE_DIGESTS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    override suspend fun getScreenshotFacts(): Map<Long, ScreenshotFacts> = withContext(Dispatchers.IO) {
+        val result = HashMap<Long, ScreenshotFacts>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT media_id, facts FROM $TABLE_SCREENSHOT_FACTS",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result[cursor.getLong(0)] = ScreenshotFactsCodec.decode(cursor.getString(1).orEmpty())
+            }
+        }
+        result
+    }
+
+    override suspend fun upsertScreenshotFacts(facts: List<Pair<Long, ScreenshotFacts>>) = withContext(Dispatchers.IO) {
+        if (facts.isEmpty()) return@withContext
+        val db = dbHelper.writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            for ((mediaId, entry) in facts) {
+                val values = ContentValues().apply {
+                    put("media_id", mediaId)
+                    put("facts", ScreenshotFactsCodec.encode(entry))
+                    put("indexed_at_ms", now)
+                }
+                db.insertWithOnConflict(TABLE_SCREENSHOT_FACTS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    override suspend fun clearScreenshotFacts() = withContext(Dispatchers.IO) {
+        dbHelper.writableDatabase.delete(TABLE_SCREENSHOT_FACTS, null, null)
+        Unit
+    }
+
+    override suspend fun getSavedPlans(): List<SavedCleanupPlan> = withContext(Dispatchers.IO) {
+        val result = ArrayList<SavedCleanupPlan>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT id, name, target_bytes, mode, excluded_categories, candidate_ids, saved_bytes, created_at_ms " +
+                "FROM $TABLE_SAVED_PLANS ORDER BY created_at_ms DESC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val mode = runCatching { CleanupMode.valueOf(cursor.getString(3)) }
+                    .getOrDefault(CleanupMode.BALANCED)
+                val excluded = cursor.getString(4).orEmpty()
+                    .split(',')
+                    .mapNotNull { name -> name.trim().takeIf { it.isNotEmpty() } }
+                    .mapNotNull { name -> runCatching { CleanupCategory.valueOf(name) }.getOrNull() }
+                    .toSet()
+                val ids = cursor.getString(5).orEmpty()
+                    .split(',')
+                    .mapNotNull { it.trim().toLongOrNull() }
+                result.add(
+                    SavedCleanupPlan(
+                        id = cursor.getLong(0),
+                        name = cursor.getString(1).orEmpty(),
+                        targetBytes = cursor.getLong(2),
+                        mode = mode,
+                        excludedCategories = excluded,
+                        candidateIds = ids,
+                        savedBytes = cursor.getLong(6),
+                        createdAtMs = cursor.getLong(7)
+                    )
+                )
+            }
+        }
+        result
+    }
+
+    override suspend fun savePlan(plan: SavedCleanupPlan): Long = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        val values = ContentValues().apply {
+            put("name", plan.name)
+            put("target_bytes", plan.targetBytes)
+            put("mode", plan.mode.name)
+            put("excluded_categories", plan.excludedCategories.joinToString(",") { it.name })
+            put("candidate_ids", plan.candidateIds.joinToString(","))
+            put("saved_bytes", plan.savedBytes)
+            put("created_at_ms", plan.createdAtMs)
+        }
+        if (plan.id > 0L) {
+            values.put("id", plan.id)
+            db.insertWithOnConflict(TABLE_SAVED_PLANS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            plan.id
+        } else {
+            db.insert(TABLE_SAVED_PLANS, null, values)
+        }
+    }
+
+    override suspend fun deletePlan(planId: Long) = withContext(Dispatchers.IO) {
+        dbHelper.writableDatabase.delete(TABLE_SAVED_PLANS, "id = ?", arrayOf(planId.toString()))
+        Unit
+    }
+
+    override suspend fun pruneInsights(validIds: Set<Long>) = withContext(Dispatchers.IO) {
+        pruneTable(TABLE_INSIGHTS, validIds)
+    }
+
+    override suspend fun pruneDigests(validIds: Set<Long>) = withContext(Dispatchers.IO) {
+        pruneTable(TABLE_DIGESTS, validIds)
+    }
+
+    override suspend fun pruneScreenshotFacts(validIds: Set<Long>) = withContext(Dispatchers.IO) {
+        pruneTable(TABLE_SCREENSHOT_FACTS, validIds)
+    }
+
+    /** Deletes rows whose media_id is not in [validIds], in chunks to respect SQLite bind limits. */
+    private fun pruneTable(table: String, validIds: Set<Long>) {
+        val db = dbHelper.writableDatabase
+        val existing = ArrayList<Long>()
+        db.rawQuery("SELECT media_id FROM $table", null).use { cursor ->
+            while (cursor.moveToNext()) existing.add(cursor.getLong(0))
+        }
+        val stale = existing.filter { it !in validIds }
+        if (stale.isEmpty()) return
+        db.transaction {
+            for (chunk in stale.chunked(500)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                delete(table, "media_id IN ($placeholders)", chunk.map { it.toString() }.toTypedArray())
+            }
+        }
     }
 }

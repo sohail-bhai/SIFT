@@ -147,14 +147,39 @@ class FollowUpsLogicTest {
             weeklyGoal = 100,
             appLockEnabled = true,
             appLockDelay = AppLockDelay.FIVE_MINUTES,
-            albumLastSavedUris = mapOf("memes" to "content://media/1")
+            albumLastSavedUris = mapOf("memes" to "content://media/1"),
+            protectedFolders = setOf("Camera", "Receipts"),
+            screenshotIndexEnabled = true
         )
         val decisions = mapOf(5L to TriageDecision.KEPT, 9L to TriageDecision.STAGED_BIN)
-        val json = BackupCodec.encode(decisions, settings)
+        val protectedIds = setOf(11L, 22L, 33L)
+        val json = BackupCodec.encode(decisions, settings, protectedIds)
+        assertTrue(json.contains("\"version\": 2"))
         val decoded = BackupCodec.decode(json)
         assertNotNull(decoded)
         assertEquals(decisions, decoded!!.decisions)
         assertEquals(settings, decoded.settings)
+        assertEquals(protectedIds, decoded.protectedIds)
+    }
+
+    @Test
+    fun `backup codec still decodes version 1 files without protection fields`() {
+        val v1 = """
+            {
+              "format": "sift-backup",
+              "version": 1,
+              "decisions": { "5": "KEPT" },
+              "settings": { "weeklyGoal": 75, "savedAlbums": ["Memes"] }
+            }
+        """.trimIndent()
+        val decoded = BackupCodec.decode(v1)
+        assertNotNull(decoded)
+        assertEquals(mapOf(5L to TriageDecision.KEPT), decoded!!.decisions)
+        assertEquals(75, decoded.settings.weeklyGoal)
+        assertEquals(listOf("Memes"), decoded.settings.savedAlbums)
+        assertTrue(decoded.protectedIds.isEmpty())
+        assertTrue(decoded.settings.protectedFolders.isEmpty())
+        assertFalse(decoded.settings.screenshotIndexEnabled)
     }
 
     @Test

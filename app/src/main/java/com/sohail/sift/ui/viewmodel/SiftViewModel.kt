@@ -42,8 +42,17 @@ import com.sohail.sift.domain.CleanupMode
 import com.sohail.sift.domain.CleanupPlan
 import com.sohail.sift.domain.CleanupPlanner
 import com.sohail.sift.domain.CleanupRequest
+import com.sohail.sift.domain.CleanupSimulationOption
+import com.sohail.sift.domain.CleanupSimulator
+import com.sohail.sift.domain.ExactDuplicateFinder
+import com.sohail.sift.domain.ExactDigest
 import com.sohail.sift.domain.Formatters
 import com.sohail.sift.domain.ProtectionEngine
+import com.sohail.sift.domain.SavedCleanupPlan
+import com.sohail.sift.domain.SavedCleanupPlans
+import com.sohail.sift.domain.ScreenshotFacts
+import com.sohail.sift.domain.ScreenshotInboxClassifier
+import com.sohail.sift.domain.ScreenshotInboxEntry
 import com.sohail.sift.domain.StreakStatsCalculator
 import com.sohail.sift.domain.TriageSessionEngine
 import com.sohail.sift.domain.TriageTransition
@@ -60,6 +69,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import kotlin.random.Random
@@ -96,6 +106,8 @@ private data class DerivedGallerySnapshot(
     val stagedBinItems: List<MediaItem>,
     val stagedBinBytes: Long,
     val favoriteItems: List<MediaItem>,
+    val screenshotInbox: List<ScreenshotInboxEntry>,
+    val simulatorOptions: List<CleanupSimulationOption>,
     val totalPhotosCount: Int,
     val totalUnsortedCount: Int,
     val totalKeptCount: Int,
@@ -127,6 +139,12 @@ data class SiftUiState(
     val totalMaybeCount: Int = 0,
     val totalCommittedReclaimedBytes: Long = 0L,
     val protectedIds: Set<Long> = emptySet(),
+    val digests: Map<Long, ExactDigest> = emptyMap(),
+    val screenshotFacts: Map<Long, ScreenshotFacts> = emptyMap(),
+    val screenshotInbox: List<ScreenshotInboxEntry> = emptyList(),
+    val isScreenshotInboxOpen: Boolean = false,
+    val simulatorOptions: List<CleanupSimulationOption> = emptyList(),
+    val savedPlans: List<SavedCleanupPlan> = emptyList(),
     val cleanupPlan: CleanupPlan = CleanupPlan(),
     val isAutopilotOpen: Boolean = false,
     val autopilotTargetBytes: Long = SiftViewModel.AUTOPILOT_ONE_GB,
@@ -254,7 +272,20 @@ class SiftViewModel(
             } else {
                 rawDecisions - restoredOutsideIds
             }
-            val storedInsights = triageStore.getAllInsights()
+            // Cache hygiene: only prune when the app can see the full library.
+            val pruneStale = _uiState.value.accessLevel == MediaAccessLevel.FULL
+            if (pruneStale) {
+                triageStore.pruneInsights(galleryIds)
+                triageStore.pruneDigests(galleryIds)
+                triageStore.pruneScreenshotFacts(galleryIds)
+            }
+            val rawInsights = triageStore.getAllInsights()
+            val storedInsights = if (pruneStale) rawInsights.filterKeys { it in galleryIds } else rawInsights
+            val rawDigests = triageStore.getAllDigests()
+            val storedDigests = if (pruneStale) rawDigests.filterKeys { it in galleryIds } else rawDigests
+            val rawFacts = triageStore.getScreenshotFacts()
+            val storedFacts = if (pruneStale) rawFacts.filterKeys { it in galleryIds } else rawFacts
+            val storedSavedPlans = triageStore.getSavedPlans()
             val storedProtectedIds = triageStore.getProtectedIds()
             protectedIds = storedProtectedIds
             val committedBytes = triageStore.getTotalCommittedReclaimedBytes()
@@ -262,7 +293,7 @@ class SiftViewModel(
 
             mediaById = withContext(computeDispatcher) { media.associateBy { it.id } }
             val snapshot = withContext(computeDispatcher) {
-                computeDerivedSnapshot(media, storedDecisions, storedInsights)
+                computeDerivedSnapshot(media, storedDecisions, storedInsights, storedDigests, storedFacts)
             }
 
             _uiState.update { state ->
@@ -273,6 +304,9 @@ class SiftViewModel(
                         phoneTrashMedia = phoneTrash,
                         decisions = storedDecisions,
                         insights = storedInsights,
+                        digests = storedDigests,
+                        screenshotFacts = storedFacts,
+                        savedPlans = storedSavedPlans,
                         protectedIds = storedProtectedIds,
                         weeklyStats = weekly,
                         totalCommittedReclaimedBytes = committedBytes
@@ -284,7 +318,7 @@ class SiftViewModel(
             if (loadError != null) showBanner(loadError)
             publishWidgetUpdate(_uiState.value)
             consumePendingWidgetQuickSprint()
-            startBackgroundAnalysis(media, storedInsights)
+            startBackgroundAnalysis(media, storedInsights, storedDigests, storedFacts)
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (_: Throwable) {
@@ -315,7 +349,9 @@ class SiftViewModel(
 
     private fun startBackgroundAnalysis(
         media: List<MediaItem>,
-        cachedInsights: Map<Long, MediaInsight>
+        cachedInsights: Map<Long, MediaInsight>,
+        cachedDigests: Map<Long, ExactDigest>,
+        cachedFacts: Map<Long, ScreenshotFacts>
     ) {
         analysisJob?.cancel()
         analysisJob = viewModelScope.launch {
@@ -323,7 +359,7 @@ class SiftViewModel(
             var lastRecomputeMs = 0L
             var needsRecomputeAfterAnalysis = false
 
-            mediaAnalyzer.analyzeMissing(media, cachedInsights).collect { progress ->
+            mediaAnalyzer.analyzeMissing(media, cachedInsights, cachedDigests, cachedFacts).collect { progress ->
                 if (progress.total == 0) {
                     _uiState.update { it.copy(isAnalyzing = false) }
                 } else {
@@ -336,6 +372,20 @@ class SiftViewModel(
                             stateSnapshot.insights + progress.latestBatch
                         }
                     }
+                    val mergedDigests = withContext(computeDispatcher) {
+                        if (progress.latestDigests.isEmpty()) {
+                            stateSnapshot.digests
+                        } else {
+                            stateSnapshot.digests + progress.latestDigests
+                        }
+                    }
+                    val mergedFacts = withContext(computeDispatcher) {
+                        if (progress.latestFacts.isEmpty()) {
+                            stateSnapshot.screenshotFacts
+                        } else {
+                            stateSnapshot.screenshotFacts + progress.latestFacts
+                        }
+                    }
 
                     val now = nowProvider()
                     val shouldRecompute = isDone ||
@@ -344,7 +394,13 @@ class SiftViewModel(
                     if (shouldRecompute) {
                         lastRecomputeMs = now
                         val derived = withContext(computeDispatcher) {
-                            computeDerivedSnapshot(stateSnapshot.allMedia, stateSnapshot.decisions, mergedInsights)
+                            computeDerivedSnapshot(
+                                stateSnapshot.allMedia,
+                                stateSnapshot.decisions,
+                                mergedInsights,
+                                mergedDigests,
+                                mergedFacts
+                            )
                         }
                         var applied = false
                         _uiState.update { state ->
@@ -357,7 +413,9 @@ class SiftViewModel(
                                         isAnalyzing = !isDone,
                                         analysisProcessed = progress.processed,
                                         analysisTotal = progress.total,
-                                        insights = mergedInsights
+                                        insights = mergedInsights,
+                                        digests = mergedDigests,
+                                        screenshotFacts = mergedFacts
                                     ),
                                     derived
                                 )
@@ -366,7 +424,9 @@ class SiftViewModel(
                                     isAnalyzing = !isDone,
                                     analysisProcessed = progress.processed,
                                     analysisTotal = progress.total,
-                                    insights = mergedInsights
+                                    insights = mergedInsights,
+                                    digests = mergedDigests,
+                                    screenshotFacts = mergedFacts
                                 )
                             }
                         }
@@ -377,7 +437,9 @@ class SiftViewModel(
                                 isAnalyzing = !isDone,
                                 analysisProcessed = progress.processed,
                                 analysisTotal = progress.total,
-                                insights = mergedInsights
+                                insights = mergedInsights,
+                                digests = mergedDigests,
+                                screenshotFacts = mergedFacts
                             )
                         }
                     }
@@ -449,6 +511,7 @@ class SiftViewModel(
     }
 
     fun updateDeckFilter(filter: DeckFilter) {
+        if (_uiState.value.isSavingToAlbum) return
         val mission = _uiState.value.activeMission ?: return
         _uiState.update { it.copy(deckFilter = filter) }
         launchSwipeDeckForMission(mission, filter = filter, notifyEmptyWithoutClosing = true)
@@ -554,6 +617,8 @@ class SiftViewModel(
 
     fun swipeCurrent(decision: TriageDecision) {
         val currentState = _uiState.value
+        // Deck input is frozen while an album copy is being written so no swipe races the save result.
+        if (currentState.isSavingToAlbum) return
         val activeItem = currentState.sessionEngine.currentItem ?: return
         clearPendingUndo()
         val previousDecision = currentState.decisions[activeItem.id]
@@ -593,6 +658,7 @@ class SiftViewModel(
 
     fun batchBinFromDeck(selectedIds: Set<Long>) {
         if (selectedIds.isEmpty()) return
+        if (_uiState.value.isSavingToAlbum) return
         clearPendingUndo()
         val currentState = _uiState.value
         val now = nowProvider()
@@ -716,7 +782,13 @@ class SiftViewModel(
                 triageStore.undoDecision(id, previous, size, now)
             }
             val derived = withContext(computeDispatcher) {
-                computeDerivedSnapshot(currentState.allMedia, newDecisions, _uiState.value.insights)
+                computeDerivedSnapshot(
+                    currentState.allMedia,
+                    newDecisions,
+                    _uiState.value.insights,
+                    _uiState.value.digests,
+                    _uiState.value.screenshotFacts
+                )
             }
             _uiState.update { state ->
                 applySnapshot(
@@ -739,6 +811,7 @@ class SiftViewModel(
 
     private fun undoEngineAction() {
         val currentState = _uiState.value
+        if (currentState.isSavingToAlbum) return
         if (currentState.sessionEngine.undoCount == 0) return
         val transition = currentState.sessionEngine.undo()
         val now = nowProvider()
@@ -829,7 +902,13 @@ class SiftViewModel(
                 }
             }
             val snapshot = withContext(computeDispatcher) {
-                computeDerivedSnapshot(nextMedia, newDecisions, _uiState.value.insights)
+                computeDerivedSnapshot(
+                    nextMedia,
+                    newDecisions,
+                    _uiState.value.insights,
+                    _uiState.value.digests,
+                    _uiState.value.screenshotFacts
+                )
             }
             _uiState.update { state ->
                 applySnapshot(
@@ -848,6 +927,7 @@ class SiftViewModel(
     }
 
     fun shuffleToRandomCard() {
+        if (_uiState.value.isSavingToAlbum) return
         clearPendingUndo()
         val state = _uiState.value
         val engine = state.sessionEngine
@@ -864,6 +944,7 @@ class SiftViewModel(
     }
 
     fun jumpToDeckIndex(index: Int) {
+        if (_uiState.value.isSavingToAlbum) return
         clearPendingUndo()
         _uiState.update { state ->
             state.copy(
@@ -1115,7 +1196,13 @@ class SiftViewModel(
                         removedSet.forEach { put(it, TriageDecision.COMMITTED_TRASH) }
                     }
                     val snapshot = withContext(computeDispatcher) {
-                        computeDerivedSnapshot(nextMedia, nextDecisions, _uiState.value.insights)
+                        computeDerivedSnapshot(
+                            nextMedia,
+                            nextDecisions,
+                            _uiState.value.insights,
+                            _uiState.value.digests,
+                            _uiState.value.screenshotFacts
+                        )
                     }
 
                     _uiState.update { state ->
@@ -1370,7 +1457,11 @@ class SiftViewModel(
         }
     }
 
-    /** Opens a review deck with the current plan's selected items. Nothing is binned automatically. */
+    /**
+     * Opens a review deck with the current plan's selected items. Nothing is binned automatically.
+     * Protection and decisions are re-checked first. Verified identical copies get a fresh SHA-256
+     * check right before review, so a changed file can never enter the deck as "verified".
+     */
     fun startAutopilotReview() {
         val state = _uiState.value
         val plan = state.cleanupPlan
@@ -1378,33 +1469,168 @@ class SiftViewModel(
             showBanner("No safe items to review in this plan")
             return
         }
-        val safe = CleanupPlanner.filterStillSafe(
-            candidates = plan.selectedItems,
-            itemsById = mediaById,
-            decisions = state.decisions,
-            protectedIds = protectedIds,
-            protectedFolders = state.settings.protectedFolders
-        ).map { it.item }
-        if (safe.isEmpty()) {
-            showBanner("These items are already handled or protected")
-            return
+        val itemsById = mediaById
+        viewModelScope.launch {
+            val stillSafe = withContext(computeDispatcher) {
+                CleanupPlanner.filterStillSafe(
+                    candidates = plan.selectedItems,
+                    itemsById = itemsById,
+                    decisions = state.decisions,
+                    protectedIds = protectedIds,
+                    protectedFolders = state.settings.protectedFolders,
+                    digests = state.digests
+                )
+            }
+            val verified = stillSafe.filter { candidate ->
+                if (candidate.category != CleanupCategory.VERIFIED_IDENTICAL) return@filter true
+                val expected = candidate.verifiedDigest ?: return@filter false
+                val keeper = candidate.retainedMediaId?.let { itemsById[it] } ?: return@filter false
+                val candidateSha = galleryDataSource.readExactDigest(candidate.item)
+                val keeperSha = galleryDataSource.readExactDigest(keeper)
+                candidateSha != null && candidateSha == expected && keeperSha == expected
+            }.map { it.item }
+            if (verified.isEmpty()) {
+                showBanner("These items are already handled or protected")
+            } else {
+                openReviewDeck(verified, "Autopilot review")
+            }
         }
-        autopilotDeckIds = safe.mapTo(HashSet(safe.size)) { it.id }
+    }
+
+    private fun openReviewDeck(items: List<MediaItem>, title: String) {
+        autopilotDeckIds = items.mapTo(HashSet(items.size)) { it.id }
         val mission = CleanupMission(
             id = MISSION_AUTOPILOT_REVIEW,
             type = MissionType.AUTOPILOT_PLAN,
-            title = "Autopilot review",
-            subtitle = "${safe.size} items · ${Formatters.formatBytes(safe.sumOf { it.sizeBytes })}",
-            itemCount = safe.size,
-            totalBytes = safe.sumOf { it.sizeBytes }
+            title = title,
+            subtitle = "${items.size} items · ${Formatters.formatBytes(items.sumOf { it.sizeBytes })}",
+            itemCount = items.size,
+            totalBytes = items.sumOf { it.sizeBytes }
         )
         _uiState.update { it.copy(isAutopilotOpen = false) }
         launchSwipeDeckForMission(mission, filter = DeckFilter())
     }
 
+    /** Saves the current plan request and candidate IDs for later review. */
+    fun saveCurrentPlan() {
+        val state = _uiState.value
+        val plan = state.cleanupPlan
+        if (plan.selectedItems.isEmpty()) {
+            showBanner("No items to save in this plan")
+            return
+        }
+        viewModelScope.launch {
+            val now = nowProvider()
+            val saved = SavedCleanupPlan(
+                id = 0L,
+                name = "${state.autopilotMode.name.lowercase(Locale.ROOT)} · ${Formatters.formatBytes(plan.selectedBytes)}",
+                targetBytes = plan.requestedBytes,
+                mode = state.autopilotMode,
+                excludedCategories = state.autopilotExcluded,
+                candidateIds = plan.selectedItems.map { it.item.id },
+                savedBytes = plan.selectedBytes,
+                createdAtMs = now
+            )
+            triageStore.savePlan(saved)
+            val plans = triageStore.getSavedPlans()
+            _uiState.update { it.copy(savedPlans = plans) }
+            showBanner("Plan saved · ${plan.reviewCount} items")
+        }
+    }
+
+    /** Loads a saved plan, revalidates it against current gallery state and opens its review deck. */
+    fun loadSavedPlan(saved: SavedCleanupPlan) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            autopilotTargetBytes = saved.targetBytes.coerceAtLeast(0L)
+            autopilotMode = saved.mode
+            autopilotExcluded = saved.excludedCategories
+            _uiState.update {
+                it.copy(
+                    autopilotTargetBytes = saved.targetBytes.coerceAtLeast(0L),
+                    autopilotMode = saved.mode,
+                    autopilotExcluded = saved.excludedCategories
+                )
+            }
+            val activeMedia = withContext(computeDispatcher) {
+                state.allMedia.filter { state.decisions[it.id] != TriageDecision.COMMITTED_TRASH }
+            }
+            val rebuilt = withContext(computeDispatcher) {
+                val clusters = PerceptualHash.clusterSimilarItems(activeMedia, state.insights)
+                val exactGroups = ExactDuplicateFinder.groupsFromDigests(activeMedia, state.digests)
+                SavedCleanupPlans.revalidate(
+                    saved = saved,
+                    items = activeMedia,
+                    insights = state.insights,
+                    decisions = state.decisions,
+                    similarClusters = clusters,
+                    exactDuplicateGroups = exactGroups,
+                    protectedIds = protectedIds,
+                    protectedFolders = state.settings.protectedFolders,
+                    nowMs = nowProvider()
+                )
+            }
+            val itemsById = activeMedia.associateBy { it.id }
+            val stillSafe = CleanupPlanner.filterStillSafe(
+                candidates = rebuilt.selectedItems,
+                itemsById = itemsById,
+                decisions = state.decisions,
+                protectedIds = protectedIds,
+                protectedFolders = state.settings.protectedFolders,
+                digests = state.digests
+            )
+            val verified = stillSafe.filter { candidate ->
+                if (candidate.category != CleanupCategory.VERIFIED_IDENTICAL) return@filter true
+                val expected = candidate.verifiedDigest ?: return@filter false
+                val keeper = candidate.retainedMediaId?.let { itemsById[it] } ?: return@filter false
+                val candidateSha = galleryDataSource.readExactDigest(candidate.item)
+                val keeperSha = galleryDataSource.readExactDigest(keeper)
+                candidateSha != null && candidateSha == expected && keeperSha == expected
+            }.map { it.item }
+            if (verified.isEmpty()) {
+                showBanner("Saved plan is no longer valid. Rebuild it in Autopilot.")
+                scheduleBackgroundRecompute()
+            } else {
+                openReviewDeck(verified, "Saved plan · ${saved.name}")
+            }
+        }
+    }
+
+    fun deleteSavedPlan(saved: SavedCleanupPlan) {
+        viewModelScope.launch {
+            triageStore.deletePlan(saved.id)
+            val plans = triageStore.getSavedPlans()
+            _uiState.update { it.copy(savedPlans = plans) }
+            showBanner("Saved plan removed")
+        }
+    }
+
+    fun updateScreenshotIndexEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setScreenshotIndexEnabled(enabled)
+            if (enabled) refreshLibrary()
+            showBanner(
+                if (enabled) "Screenshot index on. Facts stay on this phone." else "Screenshot index off"
+            )
+        }
+    }
+
+    fun clearScreenshotIndex() {
+        viewModelScope.launch {
+            triageStore.clearScreenshotFacts()
+            _uiState.update { it.copy(screenshotFacts = emptyMap(), screenshotInbox = emptyList()) }
+            showBanner("Screenshot index cleared")
+        }
+    }
+
+    fun setScreenshotInboxOpen(open: Boolean) {
+        _uiState.update { it.copy(isScreenshotInboxOpen = open) }
+        if (open) scheduleBackgroundRecompute()
+    }
+
     fun buildBackupJson(): String {
         val state = _uiState.value
-        return BackupCodec.encode(state.decisions, state.settings)
+        return BackupCodec.encode(state.decisions, state.settings, state.protectedIds)
     }
 
     fun importBackup(json: String) {
@@ -1416,6 +1642,10 @@ class SiftViewModel(
         viewModelScope.launch {
             settingsRepository.replaceAllSettings(backup.settings)
             triageStore.importDecisions(backup.decisions)
+            // Protection from a backup is additive: import never removes protection.
+            for (id in backup.protectedIds) {
+                triageStore.setProtected(id, true)
+            }
             refreshLibrary()
             showBanner("Backup imported · ${backup.decisions.size} decisions")
         }
@@ -1563,7 +1793,13 @@ class SiftViewModel(
                 mediaById = withContext(computeDispatcher) { mergedMedia.associateBy { it.id } }
 
                 val snapshot = withContext(computeDispatcher) {
-                    computeDerivedSnapshot(mergedMedia, newDecisions, latest.insights)
+                    computeDerivedSnapshot(
+                        mergedMedia,
+                        newDecisions,
+                        latest.insights,
+                        latest.digests,
+                        latest.screenshotFacts
+                    )
                 }
 
                 _uiState.update { state ->
@@ -1642,7 +1878,13 @@ class SiftViewModel(
             val refreshed = triageStore.getAllDecisions()
             val stateSnapshot = _uiState.value
             val derived = withContext(computeDispatcher) {
-                computeDerivedSnapshot(stateSnapshot.allMedia, refreshed, stateSnapshot.insights)
+                computeDerivedSnapshot(
+                    stateSnapshot.allMedia,
+                    refreshed,
+                    stateSnapshot.insights,
+                    stateSnapshot.digests,
+                    stateSnapshot.screenshotFacts
+                )
             }
             _uiState.update { state ->
                 applySnapshot(
@@ -1729,7 +1971,13 @@ class SiftViewModel(
         recomputeJob = viewModelScope.launch {
             val state = _uiState.value
             val derived = withContext(computeDispatcher) {
-                computeDerivedSnapshot(state.allMedia, state.decisions, state.insights)
+                computeDerivedSnapshot(
+                    state.allMedia,
+                    state.decisions,
+                    state.insights,
+                    state.digests,
+                    state.screenshotFacts
+                )
             }
             val weekly = reloadWeeklyStats()
             var stale = false
@@ -1797,7 +2045,9 @@ class SiftViewModel(
     private fun computeDerivedSnapshot(
         allMedia: List<MediaItem>,
         decisions: Map<Long, TriageDecision>,
-        insights: Map<Long, MediaInsight>
+        insights: Map<Long, MediaInsight>,
+        digests: Map<Long, ExactDigest>,
+        screenshotFacts: Map<Long, ScreenshotFacts>
     ): DerivedGallerySnapshot {
         val activeMedia = ArrayList<MediaItem>(allMedia.size)
         val stagedBin = mutableListOf<MediaItem>()
@@ -1866,19 +2116,39 @@ class SiftViewModel(
             items = activeMedia,
             decisions = decisions
         )
+        val exactGroups = ExactDuplicateFinder.groupsFromDigests(activeMedia, digests)
+        val protectedFolders = _uiState.value.settings.protectedFolders
         val plan = CleanupPlanner.build(
             items = activeMedia,
             insights = insights,
             decisions = decisions,
             similarClusters = clusters,
             protectedIds = protectedIds,
-            protectedFolders = _uiState.value.settings.protectedFolders,
+            protectedFolders = protectedFolders,
             nowMs = now,
             request = CleanupRequest(
                 targetBytes = autopilotTargetBytes,
                 mode = autopilotMode,
                 excludedCategories = autopilotExcluded
-            )
+            ),
+            exactDuplicateGroups = exactGroups
+        )
+        val simulatorOptions = CleanupSimulator.compare(
+            items = activeMedia,
+            insights = insights,
+            decisions = decisions,
+            similarClusters = clusters,
+            exactDuplicateGroups = exactGroups,
+            protectedIds = protectedIds,
+            protectedFolders = protectedFolders,
+            nowMs = now
+        )
+        val today = Instant.ofEpochMilli(now).atZone(zoneId).toLocalDate()
+        val screenshotInbox = ScreenshotInboxClassifier.buildInbox(
+            items = activeMedia,
+            insights = insights,
+            factsByMediaId = screenshotFacts,
+            now = today
         )
 
         return DerivedGallerySnapshot(
@@ -1892,6 +2162,8 @@ class SiftViewModel(
             stagedBinItems = stagedBin,
             stagedBinBytes = stagedBytes,
             favoriteItems = favorites,
+            screenshotInbox = screenshotInbox,
+            simulatorOptions = simulatorOptions,
             totalPhotosCount = activeMedia.size,
             totalUnsortedCount = unsortedCount,
             totalKeptCount = keptCount,
@@ -1913,6 +2185,8 @@ class SiftViewModel(
         stagedBinItems = snapshot.stagedBinItems,
         stagedBinBytes = snapshot.stagedBinBytes,
         favoriteItems = snapshot.favoriteItems,
+        screenshotInbox = snapshot.screenshotInbox,
+        simulatorOptions = snapshot.simulatorOptions,
         totalPhotosCount = snapshot.totalPhotosCount,
         totalUnsortedCount = snapshot.totalUnsortedCount,
         totalKeptCount = snapshot.totalKeptCount,

@@ -13,18 +13,26 @@ import java.util.Locale
 object BackupCodec {
 
     const val FORMAT = "sift-backup"
-    const val VERSION = 1
+    const val VERSION = 2
 
     data class Backup(
         val decisions: Map<Long, TriageDecision>,
-        val settings: UserSettings
+        val settings: UserSettings,
+        val protectedIds: Set<Long> = emptySet()
     )
 
-    fun encode(decisions: Map<Long, TriageDecision>, settings: UserSettings): String {
+    fun encode(
+        decisions: Map<Long, TriageDecision>,
+        settings: UserSettings,
+        protectedIds: Set<Long> = emptySet()
+    ): String {
         val sb = StringBuilder()
         sb.append("{\n")
         sb.append("  \"format\": \"").append(FORMAT).append("\",\n")
         sb.append("  \"version\": ").append(VERSION).append(",\n")
+        sb.append("  \"protectedIds\": [")
+        sb.append(protectedIds.sorted().joinToString(", "))
+        sb.append("],\n")
         sb.append("  \"decisions\": {")
         val sorted = decisions.entries.sortedBy { it.key }
         sorted.forEachIndexed { index, entry ->
@@ -49,6 +57,8 @@ object BackupCodec {
         field("themePreference", quote(settings.themePreference.name))
         field("useDynamicColor", settings.useDynamicColor.toString())
         field("savedAlbums", settings.savedAlbums.joinToString(", ", "[", "]") { quoteString(it) })
+        field("protectedFolders", settings.protectedFolders.sorted().joinToString(", ", "[", "]") { quoteString(it) })
+        field("screenshotIndexEnabled", settings.screenshotIndexEnabled.toString())
         field("moveWhenSavingToAlbum", settings.moveWhenSavingToAlbum.toString())
         field("quickCornerLeftAlbum", quote(settings.quickCornerLeftAlbum))
         field("quickCornerRightAlbum", quote(settings.quickCornerRightAlbum))
@@ -75,6 +85,17 @@ object BackupCodec {
         if (root["format"] != FORMAT) return null
         val version = (root["version"] as? Number)?.toInt() ?: return null
         if (version < 1 || version > VERSION) return null
+
+        val protectedIds = (root["protectedIds"] as? List<*>)
+            ?.mapNotNull { entry ->
+                when (entry) {
+                    is Number -> entry.toLong()
+                    is String -> entry.toLongOrNull()
+                    else -> null
+                }
+            }
+            ?.toSet()
+            ?: emptySet()
 
         val decisionsRaw = root["decisions"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
         val decisions = HashMap<Long, TriageDecision>()
@@ -103,6 +124,12 @@ object BackupCodec {
             ?.distinctBy { it.lowercase(Locale.ROOT) }
             ?.ifEmpty { null }
             ?: defaults.savedAlbums
+        val protectedFolders = (raw["protectedFolders"] as? List<*>)
+            ?.mapNotNull { it as? String }
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: defaults.protectedFolders
         val covers = LinkedHashMap<String, String>()
         (raw["albumLastSavedUris"] as? Map<*, *>)?.forEach { (k, v) ->
             val key = AlbumSanitizer.sanitizeAlbumName(k?.toString().orEmpty()).lowercase(Locale.ROOT)
@@ -136,9 +163,11 @@ object BackupCodec {
             appLockDelay = runCatching {
                 AppLockDelay.valueOf(enumOr("appLockDelay", defaults.appLockDelay.name))
             }.getOrDefault(defaults.appLockDelay),
-            albumLastSavedUris = covers
+            albumLastSavedUris = covers,
+            protectedFolders = protectedFolders,
+            screenshotIndexEnabled = bool("screenshotIndexEnabled", defaults.screenshotIndexEnabled)
         )
-        Backup(decisions = decisions, settings = settings)
+        Backup(decisions = decisions, settings = settings, protectedIds = protectedIds)
     }.getOrNull()
 
     private fun quoteString(value: String): String {

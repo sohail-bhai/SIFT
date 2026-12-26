@@ -27,6 +27,11 @@ enum class CleanupMode {
  * never about file size alone.
  */
 enum class CleanupCategory(val title: String, val risk: Int, val note: String) {
+    VERIFIED_IDENTICAL(
+        title = "Verified identical copies",
+        risk = 0,
+        note = "Byte-for-byte copies proven by full SHA-256. One copy always stays."
+    ),
     TEMPORARY_OTP(
         title = "Temporary OTP codes",
         risk = 1,
@@ -65,8 +70,10 @@ enum class CleanupCategory(val title: String, val risk: Int, val note: String) {
 
     companion object {
         fun allowedFor(mode: CleanupMode): List<CleanupCategory> = when (mode) {
-            CleanupMode.CONSERVATIVE -> listOf(TEMPORARY_OTP, SIMILAR_COPY)
-            CleanupMode.BALANCED -> listOf(TEMPORARY_OTP, SIMILAR_COPY, OLD_SCREEN_RECORDING, BLURRY_OR_DARK)
+            CleanupMode.CONSERVATIVE -> listOf(VERIFIED_IDENTICAL, TEMPORARY_OTP, SIMILAR_COPY)
+            CleanupMode.BALANCED -> listOf(
+                VERIFIED_IDENTICAL, TEMPORARY_OTP, SIMILAR_COPY, OLD_SCREEN_RECORDING, BLURRY_OR_DARK
+            )
             CleanupMode.THOROUGH -> entries.toList()
         }
     }
@@ -84,7 +91,11 @@ data class CleanupCandidate(
     val item: MediaItem,
     val category: CleanupCategory,
     val reason: String,
-    val risk: Int
+    val risk: Int,
+    /** Full SHA-256 for VERIFIED_IDENTICAL candidates. Null for every other category. */
+    val verifiedDigest: String? = null,
+    /** The kept copy ID for VERIFIED_IDENTICAL candidates. Never null when verifiedDigest is set. */
+    val retainedMediaId: Long? = null
 )
 
 /** Per-category totals for the plan UI. */
@@ -142,7 +153,8 @@ object CleanupPlanner {
         protectedIds: Set<Long>,
         protectedFolders: Set<String>,
         nowMs: Long,
-        request: CleanupRequest
+        request: CleanupRequest,
+        exactDuplicateGroups: List<ExactDuplicateGroup> = emptyList()
     ): CleanupPlan {
         val allowed = CleanupCategory.allowedFor(request.mode).toSet() - request.excludedCategories
         val candidatesById = LinkedHashMap<Long, CleanupCandidate>()
@@ -156,11 +168,43 @@ object CleanupPlanner {
             if (decisions[item.id] == null) unsortedIds.add(item.id)
         }
 
+        // 0. Byte-identical copies: proven by full SHA-256. Keep one copy per digest group.
+        if (CleanupCategory.VERIFIED_IDENTICAL in allowed) {
+            for (group in exactDuplicateGroups) {
+                if (group.items.size < 2) continue
+                val keeper = pickIdenticalKeeper(group.items, decisions)
+                // The retained copy is never a candidate in any later step either.
+                evaluatedIds.add(keeper.id)
+                for (item in group.items) {
+                    if (item.id == keeper.id) continue
+                    if (item.id !in unsortedIds) continue
+                    if (item.id in candidatesById) continue
+                    if (!evaluatedIds.add(item.id)) continue
+                    val verdict = ProtectionEngine.evaluate(item, insights[item.id], protectedIds, protectedFolders)
+                    when (verdict?.level) {
+                        ProtectionLevel.HARD -> { hardProtected++; continue }
+                        ProtectionLevel.SOFT -> { softExcluded++; continue }
+                        ProtectionLevel.REVIEW -> { reviewNeeded++; continue }
+                        null -> Unit
+                    }
+                    candidatesById[item.id] = CleanupCandidate(
+                        item = item,
+                        category = CleanupCategory.VERIFIED_IDENTICAL,
+                        reason = "Byte-for-byte copy of \"${keeper.displayName}\". SHA-256 matches exactly.",
+                        risk = 0,
+                        verifiedDigest = group.sha256,
+                        retainedMediaId = keeper.id
+                    )
+                }
+            }
+        }
+
         // 1. Similar clusters: keep one retained copy per group, propose only the extras.
         if (CleanupCategory.SIMILAR_COPY in allowed) {
             for (cluster in similarClusters) {
                 val keeper = retainedCopy(cluster, insights) ?: continue
-                // The keeper (best copy) is always retained, so it is never a candidate.
+                // The keeper (best copy) is never proposed as a SIMILAR_COPY extra. Independent
+                // single-item rules (for example an OTP screenshot) may still evaluate it later.
                 for (item in cluster.items) {
                     if (item.id == keeper.id) continue
                     if (item.id !in unsortedIds) continue
@@ -275,11 +319,45 @@ object CleanupPlanner {
         itemsById: Map<Long, MediaItem>,
         decisions: Map<Long, TriageDecision>,
         protectedIds: Set<Long>,
-        protectedFolders: Set<String>
+        protectedFolders: Set<String>,
+        digests: Map<Long, ExactDigest> = emptyMap()
     ): List<CleanupCandidate> = candidates.filter { candidate ->
         val current = itemsById[candidate.item.id] ?: return@filter false
-        decisions[current.id] == null &&
-            !ProtectionEngine.isHardProtected(current, protectedIds, protectedFolders)
+        if (decisions[current.id] != null) return@filter false
+        if (ProtectionEngine.isHardProtected(current, protectedIds, protectedFolders)) return@filter false
+        if (candidate.category == CleanupCategory.VERIFIED_IDENTICAL) {
+            val proven = candidate.verifiedDigest ?: return@filter false
+            val keeperId = candidate.retainedMediaId ?: return@filter false
+            val keeper = itemsById[keeperId] ?: return@filter false
+            if (keeper.id == current.id) return@filter false
+            // Keeper may be protected. That only makes the kept copy safer, so no extra rule is needed.
+            if (digests.isNotEmpty()) {
+                val candidateDigest = digests[current.id]
+                val keeperDigest = digests[keeper.id]
+                if (candidateDigest != null && (!candidateDigest.matches(current) || candidateDigest.sha256 != proven)) {
+                    return@filter false
+                }
+                if (keeperDigest != null && (!keeperDigest.matches(keeper) || keeperDigest.sha256 != proven)) {
+                    return@filter false
+                }
+            }
+        }
+        true
+    }
+
+    private fun pickIdenticalKeeper(
+        items: List<MediaItem>,
+        decisions: Map<Long, TriageDecision>
+    ): MediaItem {
+        val decidedKeeper = items
+            .filter { item ->
+                val decision = decisions[item.id]
+                decision == TriageDecision.KEPT || decision == TriageDecision.FAVORITE
+            }
+            .minWithOrNull(compareBy({ it.dateTakenMs }, { it.id }))
+        if (decidedKeeper != null) return decidedKeeper
+        // No explicit keep yet: treat the oldest copy as the original and keep it.
+        return items.minWithOrNull(compareBy({ it.dateTakenMs }, { it.id })) ?: items.first()
     }
 
     private fun classifySingle(

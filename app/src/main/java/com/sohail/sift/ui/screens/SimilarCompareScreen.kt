@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.sohail.sift.data.analysis.SimilarCluster
 import com.sohail.sift.data.model.MediaItem
+import com.sohail.sift.domain.BestShotEngine
 import com.sohail.sift.domain.Formatters
 import com.sohail.sift.ui.components.pressScale
 import com.sohail.sift.ui.components.staggeredEntrance
@@ -168,6 +169,9 @@ fun SimilarCompareScreen(
                     val keepIds = selectedKeepByCluster[cluster.clusterId] ?: setOf(cluster.sharpestMediaId)
                     val binItems = cluster.items.filterNot { it.id in keepIds }
                     val binBytes = binItems.sumOf { it.sizeBytes }
+                    val bestShot = remember(cluster.clusterId, state.insights) {
+                        runCatching { BestShotEngine.rank(cluster.items, state.insights) }.getOrNull()
+                    }
 
                     val distinctFolders = cluster.items.map { it.bucketName }.distinct()
 
@@ -207,6 +211,25 @@ fun SimilarCompareScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+
+                            if (bestShot != null) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = bestShot.explanation,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                val alternative = bestShot.alternativeMediaId?.let { altId ->
+                                    cluster.items.firstOrNull { it.id == altId }
+                                }
+                                if (alternative != null) {
+                                    Text(
+                                        text = "Also good: ${alternative.displayName}. Tap any photo to change the keep choice yourself.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(12.dp))
@@ -279,7 +302,7 @@ fun SimilarCompareScreen(
                                                     .padding(8.dp)
                                             ) {
                                                 Text(
-                                                    text = "Sharpest",
+                                                    text = if (bestShot?.bestMediaId == item.id) "Best shot" else "Sharpest",
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Bold,
                                                     color = Color(0xFF281800),

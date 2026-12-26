@@ -5,7 +5,9 @@ package com.sohail.sift.data.analysis
  */
 data class QualityMetrics(
     val sharpnessScore: Double,
-    val meanBrightness: Double
+    val meanBrightness: Double,
+    val highlightClippingRatio: Double = 0.0,
+    val shadowClippingRatio: Double = 0.0
 )
 
 /**
@@ -16,6 +18,8 @@ object ImageQualityAnalyzer {
     private const val MIN_SHARPNESS_THRESHOLD = 45.0
     private const val TOO_DARK_LUMA = 14.0
     private const val TOO_BRIGHT_LUMA = 246.0
+    private const val HIGHLIGHT_CLIPPING_LUMA = 250
+    private const val SHADOW_CLIPPING_LUMA = 5
 
     fun analyzeGrayscaleGrid(pixels: IntArray, width: Int, height: Int): QualityMetrics {
         require(width >= 3 && height >= 3) { "Grid must be at least 3x3, got ${width}x$height" }
@@ -24,11 +28,18 @@ object ImageQualityAnalyzer {
         }
 
         var lumaSum = 0.0
+        var highlightCount = 0
+        var shadowCount = 0
         val totalPixels = width * height
         for (i in 0 until totalPixels) {
-            lumaSum += pixels[i].coerceIn(0, 255)
+            val luma = pixels[i].coerceIn(0, 255)
+            lumaSum += luma
+            if (luma >= HIGHLIGHT_CLIPPING_LUMA) highlightCount++
+            if (luma <= SHADOW_CLIPPING_LUMA) shadowCount++
         }
         val meanBrightness = lumaSum / totalPixels
+        val highlightClippingRatio = highlightCount.toDouble() / totalPixels.toDouble()
+        val shadowClippingRatio = shadowCount.toDouble() / totalPixels.toDouble()
 
         var lapSum = 0.0
         var lapSqSum = 0.0
@@ -54,7 +65,9 @@ object ImageQualityAnalyzer {
         val variance = (lapSqSum / interiorCount) - (meanLap * meanLap)
         return QualityMetrics(
             sharpnessScore = variance.coerceAtLeast(0.0),
-            meanBrightness = meanBrightness
+            meanBrightness = meanBrightness,
+            highlightClippingRatio = highlightClippingRatio,
+            shadowClippingRatio = shadowClippingRatio
         )
     }
 

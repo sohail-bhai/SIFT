@@ -30,5 +30,15 @@ data class MediaInsight(
     val sharpnessScore: Double,
     val meanBrightness: Double,
     val isAnalyzed: Boolean,
-    val screenshotCategory: ScreenshotCategory = ScreenshotCategory.UNKNOWN
-)
+    val screenshotCategory: ScreenshotCategory = ScreenshotCategory.UNKNOWN,
+    /** Fraction of sampled pixels that are nearly white (0..1). Used by Best Shot scoring. */
+    val highlightClippingRatio: Double = 0.0,
+    /** Fraction of sampled pixels that are nearly black (0..1). Used by Best Shot scoring. */
+    val shadowClippingRatio: Double = 0.0,
+    /** Analyzer version that produced this row. Older rows are re-analyzed once. */
+    val analysisVersion: Int = CURRENT_ANALYSIS_VERSION
+) {
+    companion object {
+        const val CURRENT_ANALYSIS_VERSION = 2
+    }
+}

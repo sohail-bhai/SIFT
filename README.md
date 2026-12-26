@@ -12,8 +12,12 @@ Sift is a private, offline Android gallery manager. It finds clutter, groups sim
 - Swipe deck (keep / bin / star / later), grid multi-select, quick-flick album corners, pinch and double-tap zoom, undo.
 - Missions: Quick 25 Sprint, old OTP codes (receipts stay safe), screenshots, sent & forwards, chats & downloads, similar & clones, blurry & pocket, space hogs, on this day, photo roulette, decide later, all unsorted, by month, by folder.
 - **Storage Autopilot:** choose a target (1 GB, 5 GB, 10 GB or as much as is safe), a caution mode (Cautious / Balanced / Thorough), include or exclude categories, protect folders. Sift shows an explained estimate, how many items are protected or kept safe, and an honest shortfall if your target cannot be reached without extra review. Review opens a swipe deck — nothing is trashed automatically.
+- **Verified identical copies:** a byte-identical copy is proven by full SHA-256 (size filter → head/tail probe → full hash, cached, 256 MB cap). One copy always stays; the digest is checked again before review.
+- **Cleanup simulator & saved plans:** compare five hypothetical plans (Lowest risk, Balanced 1 GB, Keep Camera, Thorough 1 GB, All safe items), save a plan, and load it later with full revalidation.
 - **Protection:** pin any item from its details sheet or protect whole folders; payment receipts, notes/documents and not-yet-analyzed media are kept out of automatic plans. Plans are re-checked against protection and decisions before review.
-- Local analysis: 64-bit difference hash, sharpness and exposure check, sharpest-shot ranking, bundled offline ML Kit OCR on screenshots (Temporary OTP, Payment receipt, Meme/quote, Notes/document).
+- **Screenshot inbox (optional, off by default):** local facts from screenshots — dates, expiry/upcoming dates, amounts, merchant, links, PNR/UTR/order/tracking codes — grouped into sections. Raw OCR text and OTP digits are never stored. Clear the index at any time.
+- Local analysis: 64-bit difference hash, sharpness, brightness, highlight/shadow clipping, best-shot ranking with reasons, bundled offline ML Kit OCR on screenshots (Temporary OTP, Payment receipt, Meme/quote, Notes/document). Old cache rows are re-analyzed when the analysis version changes.
+- Backup format v2 includes decisions, settings, protected folders, protected item IDs and the screenshot-index flag; v1 files still import.
 - Clean share: lossless metadata stripping for JPEG, PNG, GIF and WebP; HEIC/unsupported cases re-encode safely. If a clean copy cannot be made, Sift shares nothing.
 - Album copies with undo, persisted album covers, phone trash / restore, permanent delete with confirmation, batch undo, backup export/import JSON.
 - App lock with device PIN/pattern/biometric and delay options, screenshot blocking option, widget, weekly goal and streak, voice swipe (Android 12+ on-device speech, English commands), shake to shuffle, themes and skins.
@@ -57,14 +61,15 @@ CI: `.github/workflows/android.yml` runs unit tests, lint, debug build and an of
 - `docs/IMPLEMENTATION_ROADMAP.md` — release groups and remaining work
 - `docs/TESTING_STRATEGY.md`, `docs/TEST_RESULTS.md`, `docs/PERFORMANCE_BASELINE.md`
 - `docs/KNOWN_ISSUES.md`, `docs/DECISION_LOG.md`, `docs/PROJECT_STATE.md`, `docs/NEXT_TASK.md`
+- `docs/PLAY_LISTING_DRAFT.md`, `docs/DATA_SAFETY_DRAFT.md`, `docs/RELEASE_CHECKLIST.md`, `docs/ATTRIBUTION.md`
 - `PRIVACY.md`, `CHANGELOG.md`
 
 ## Known limitations (short list)
 
-- No device/emulator tests have been run yet; all MediaStore, lock screen, share, OCR, voice, widget and sensor behavior needs hardware verification.
-- Similar copies are based on perceptual hashes, not byte-identical digests (an exact-digest engine is the next planned step).
-- Autopilot plans are recomputed live and are not saved yet.
-- No semantic search, face-based best-shot, video frame analysis or preference learning yet.
+- No device/emulator tests have been run yet; all MediaStore, lock screen, share, OCR, voice, widget, sensor and new sheet behavior needs hardware verification.
+- Similar copies are based on perceptual hashes; byte-identical copies are proven separately by full SHA-256 (files over 256 MB are skipped by the digest policy).
+- No semantic search, rule-based collections, preference learning, face-based best-shot, video frame analysis, pixel redaction, time machine, radar or wrapped recap yet.
+- Best Shot uses measured quality signals only; it does not detect faces or judge people.
 - Target SDK 36; newest AndroidX versions need SDK 37 / Kotlin 2.5 and are not adopted.
 
 ## License / attribution

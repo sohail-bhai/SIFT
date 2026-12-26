@@ -79,7 +79,8 @@ fun HomeHubScreen(
     onRefresh: () -> Unit,
     onGrantMoreAccess: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenAutopilot: () -> Unit = {}
+    onOpenAutopilot: () -> Unit = {},
+    onOpenScreenshotInbox: () -> Unit = {}
 ) {
     val quickSprint = state.missions.firstOrNull { it.type == MissionType.QUICK_SPRINT }
     val allUnsorted = state.missions.firstOrNull { it.type == MissionType.ALL_UNSORTED }
@@ -298,6 +299,48 @@ fun HomeHubScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                onClick = onOpenScreenshotInbox,
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Screenshot inbox",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (state.settings.screenshotIndexEnabled) {
+                                "Dates, amounts, links and reference codes. Raw codes are never saved."
+                            } else {
+                                "Optional offline index of screenshot facts. Off by default."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (state.screenshotInbox.isEmpty()) "Open" else "${state.screenshotInbox.size} items",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
                 }
             }
         }

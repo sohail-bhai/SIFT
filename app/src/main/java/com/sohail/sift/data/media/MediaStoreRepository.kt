@@ -13,6 +13,7 @@ import androidx.core.net.toUri
 import androidx.exifinterface.media.ExifInterface
 import com.sohail.sift.data.model.MediaItem
 import com.sohail.sift.domain.AlbumSanitizer
+import com.sohail.sift.domain.StreamDigestSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -50,6 +51,13 @@ class MediaStoreRepository(private val context: Context) : GalleryDataSource {
             deleted += runCatching { resolver.delete(uri, null, null) }.getOrDefault(0)
         }
         deleted
+    }
+
+    override suspend fun readExactDigest(item: MediaItem): String? = withContext(Dispatchers.IO) {
+        val source = StreamDigestSource { mediaItem ->
+            runCatching { resolver.openInputStream(mediaItem.uriString.toUri()) }.getOrNull()
+        }
+        source.sha256(item)
     }
 
     override suspend fun loadGalleryMedia(): List<MediaItem> = withContext(Dispatchers.IO) {

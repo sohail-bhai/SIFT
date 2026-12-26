@@ -20,7 +20,13 @@ import com.sohail.sift.data.model.ThemePreference
 import com.sohail.sift.data.model.ThemeSkin
 import com.sohail.sift.data.model.TriageDecision
 import com.sohail.sift.data.model.UserSettings
+import com.sohail.sift.domain.CleanupCategory
 import com.sohail.sift.domain.DecisionLogEntry
+import com.sohail.sift.domain.ExactDigest
+import com.sohail.sift.domain.SavedCleanupPlan
+import com.sohail.sift.domain.ScreenshotFacts
+import com.sohail.sift.domain.ScreenshotInboxSection
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -791,6 +797,325 @@ class SiftViewModelTest {
         assertTrue(fakeGallery.items.size == 3)
     }
 
+    @Test
+    fun `weekly stats follow swipe undo restore reset and committed trash`() = runTest {
+        val now = 1_800_000_000_000L
+        val items = mutableListOf(
+            media(1001L, "a.jpg", "Camera", 1_000_000L),
+            media(1002L, "b.jpg", "Camera", 2_000_000L)
+        )
+        val store = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = FakeGalleryDataSource(items),
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.openMission(viewModel.uiState.value.missions.first { it.type == MissionType.ALL_UNSORTED })
+        advanceUntilIdle()
+
+        // Swipe to Bin adds one log row with staged bytes.
+        viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.weeklyStats.todayTriagedCount)
+        assertEquals(1_000_000L, viewModel.uiState.value.weeklyStats.weekFreedOrStagedBytes)
+
+        // Undo deletes the latest log row.
+        viewModel.undoLastAction()
+        advanceUntilIdle()
+        assertEquals(0, viewModel.uiState.value.weeklyStats.todayTriagedCount)
+        assertEquals(0L, viewModel.uiState.value.weeklyStats.weekFreedOrStagedBytes)
+
+        // Swipe again, then restore from Bin: KEPT is a new decision row but no staged bytes.
+        viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.weeklyStats.todayTriagedCount)
+        viewModel.restoreItemFromBin(1001L)
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.weeklyStats.todayTriagedCount)
+        // The log is an activity log: the earlier STAGED_BIN row remains until reset/undo.
+        assertEquals(1_000_000L, viewModel.uiState.value.weeklyStats.weekFreedOrStagedBytes)
+
+        // Reset clears non-committed decisions and their log rows.
+        viewModel.resetSortingHistory()
+        advanceUntilIdle()
+        assertEquals(0, viewModel.uiState.value.weeklyStats.todayTriagedCount)
+        assertEquals(0L, viewModel.uiState.value.weeklyStats.weekFreedOrStagedBytes)
+        assertTrue(store.decisions.isEmpty())
+
+        // Committed trash keeps its decision and log row across a later reset.
+        viewModel.openMission(viewModel.uiState.value.missions.first { it.type == MissionType.ALL_UNSORTED })
+        advanceUntilIdle()
+        viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
+        advanceUntilIdle()
+        items.removeAll { it.id == 1001L }
+        viewModel.commitStagedItemsToPhoneTrash()
+        advanceUntilIdle()
+        assertEquals(TriageDecision.COMMITTED_TRASH, store.decisions[1001L])
+        // Staging then committing is two real decision changes in the activity log.
+        assertEquals(2, viewModel.uiState.value.weeklyStats.todayTriagedCount)
+        assertEquals(2_000_000L, viewModel.uiState.value.weeklyStats.weekFreedOrStagedBytes)
+
+        viewModel.resetSortingHistory()
+        advanceUntilIdle()
+        assertEquals(TriageDecision.COMMITTED_TRASH, store.decisions[1001L])
+        // Reset removes the non-committed STAGED_BIN row but keeps the committed trash row.
+        assertEquals(1, viewModel.uiState.value.weeklyStats.todayTriagedCount)
+        assertEquals(1_000_000L, viewModel.uiState.value.weeklyStats.weekFreedOrStagedBytes)
+    }
+
+    @Test
+    fun `deck swipes are ignored while an album save is in progress`() = runTest {
+        val items = mutableListOf(
+            media(1101L, "a.jpg", "Camera", 1_000_000L, dateTakenMs = 3_000L),
+            media(1102L, "b.jpg", "Camera", 2_000_000L, dateTakenMs = 2_000L)
+        )
+        val gallery = FakeGalleryDataSource(items)
+        val gate = CompletableDeferred<Unit>()
+        gallery.saveGate = gate
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = FakeTriageStore(),
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { 50_000L },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.openMission(viewModel.uiState.value.missions.first { it.type == MissionType.ALL_UNSORTED })
+        advanceUntilIdle()
+        assertEquals(1101L, viewModel.uiState.value.sessionEngine.currentItem?.id)
+
+        viewModel.saveSingleItemDirectToAlbum(items[0], "Memes")
+        testScheduler.runCurrent()
+        assertTrue(viewModel.uiState.value.isSavingToAlbum)
+
+        // A swipe while the copy is still being written must be ignored, not race the save result.
+        viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
+        testScheduler.runCurrent()
+        assertNull(viewModel.uiState.value.decisions[1101L])
+        assertEquals(1101L, viewModel.uiState.value.sessionEngine.currentItem?.id)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        val done = viewModel.uiState.value
+        assertFalse(done.isSavingToAlbum)
+        assertEquals(TriageDecision.KEPT, done.decisions[1101L])
+        assertEquals(1102L, done.sessionEngine.currentItem?.id)
+    }
+
+    @Test
+    fun `verified identical copies enter plan and review revalidates fresh sha256`() = runTest {
+        val now = 1_800_000_000_000L
+        val day = 86_400_000L
+        val original = media(1201L, "dup_original.jpg", "Camera", 2_000_000L, now - 30 * day)
+        val copy1 = media(1202L, "dup_copy1.jpg", "Download", 2_000_000L, now - 20 * day)
+        val copy2 = media(1203L, "dup_copy2.jpg", "Download", 2_000_000L, now - 10 * day)
+        val sha = "a".repeat(64)
+        val digests = mapOf(
+            original.id to ExactDigest(original.id, original.sizeBytes, original.dateModifiedSec, sha, "probe"),
+            copy1.id to ExactDigest(copy1.id, copy1.sizeBytes, copy1.dateModifiedSec, sha, "probe"),
+            copy2.id to ExactDigest(copy2.id, copy2.sizeBytes, copy2.dateModifiedSec, sha, "probe")
+        )
+        val gallery = FakeGalleryDataSource(mutableListOf(original, copy1, copy2))
+        gallery.exactShaById[original.id] = sha
+        gallery.exactShaById[copy1.id] = sha
+        gallery.exactShaById[copy2.id] = sha
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = FakeTriageStore(),
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(
+                mapOf(
+                    original.id to MediaInsight(original.id, 100L, 1L, 100.0, 120.0, true, ScreenshotCategory.NONE),
+                    copy1.id to MediaInsight(copy1.id, 100L, 2L, 100.0, 120.0, true, ScreenshotCategory.NONE),
+                    copy2.id to MediaInsight(copy2.id, 100L, 3L, 100.0, 120.0, true, ScreenshotCategory.NONE)
+                ),
+                digests = digests
+            ),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+
+        val verified = viewModel.uiState.value.cleanupPlan.selectedItems
+            .filter { it.category == CleanupCategory.VERIFIED_IDENTICAL }
+        assertEquals(setOf(copy1.id, copy2.id), verified.map { it.item.id }.toSet())
+
+        viewModel.startAutopilotReview()
+        advanceUntilIdle()
+        assertEquals(
+            setOf(copy1.id, copy2.id),
+            viewModel.uiState.value.sessionEngine.deck.map { it.id }.toSet()
+        )
+        assertTrue(viewModel.uiState.value.decisions.isEmpty())
+        assertEquals(3, gallery.items.size)
+
+        // Bytes change after planning: the fresh SHA-256 check must drop the changed copy.
+        viewModel.closeFocusedStudio()
+        advanceUntilIdle()
+        gallery.exactShaById[copy1.id] = "b".repeat(64)
+        viewModel.setAutopilotOpen(true)
+        advanceUntilIdle()
+        viewModel.startAutopilotReview()
+        advanceUntilIdle()
+        val reopenedDeck = viewModel.uiState.value.sessionEngine.deck.map { it.id }.toSet()
+        assertFalse(copy1.id in reopenedDeck)
+        assertTrue(copy2.id in reopenedDeck)
+    }
+
+    @Test
+    fun `backup v2 carries protected ids and folders and import adds protection`() = runTest {
+        val item = media(1301L, "keep.jpg", "Camera", 1_000_000L)
+        val store = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = FakeGalleryDataSource(mutableListOf(item)),
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { 50_000L },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.setMediaProtected(item.id, true)
+        viewModel.toggleProtectedFolder("Camera")
+        advanceUntilIdle()
+
+        val json = viewModel.buildBackupJson()
+        assertTrue(json.contains("\"version\": 2"))
+        assertTrue(json.contains("\"protectedIds\": [1301]"))
+        assertTrue(json.contains("\"protectedFolders\""))
+        assertTrue(json.contains("\"Camera\""))
+
+        // Remove protection locally, then import: protection returns.
+        viewModel.setMediaProtected(item.id, false)
+        viewModel.toggleProtectedFolder("Camera")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.protectedIds.isEmpty())
+        assertTrue(viewModel.uiState.value.settings.protectedFolders.isEmpty())
+
+        viewModel.importBackup(json)
+        advanceUntilIdle()
+        assertTrue(item.id in viewModel.uiState.value.protectedIds)
+        assertTrue(item.id in store.protectedIds)
+        assertTrue(viewModel.uiState.value.settings.protectedFolders.any { it == "Camera" })
+    }
+
+    @Test
+    fun `screenshot facts build inbox and can be cleared`() = runTest {
+        val now = 1_800_000_000_000L
+        val shot = media(1401L, "Screenshot_Bill.png", "Screenshots", 500_000L, now - 86_400_000L)
+        val store = FakeTriageStore()
+        val facts = mapOf(
+            shot.id to ScreenshotFacts(
+                amounts = listOf("₹1,299"),
+                merchant = "Amazon",
+                referenceCodes = listOf("UTR1234567890")
+            )
+        )
+        val viewModel = SiftViewModel(
+            galleryDataSource = FakeGalleryDataSource(mutableListOf(shot)),
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(
+                predefined = mapOf(
+                    shot.id to MediaInsight(
+                        shot.id, 100L, 1L, 100.0, 120.0, true, ScreenshotCategory.PAYMENT_RECEIPT
+                    )
+                ),
+                facts = facts
+            ),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.screenshotInbox.size)
+        assertEquals(
+            ScreenshotInboxSection.FINANCIAL_RECORDS,
+            viewModel.uiState.value.screenshotInbox.first().section
+        )
+        viewModel.setScreenshotInboxOpen(true)
+        assertTrue(viewModel.uiState.value.isScreenshotInboxOpen)
+
+        viewModel.updateScreenshotIndexEnabled(true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.settings.screenshotIndexEnabled)
+
+        viewModel.clearScreenshotIndex()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.screenshotInbox.isEmpty())
+        assertTrue(viewModel.uiState.value.screenshotFacts.isEmpty())
+        assertTrue(store.facts.isEmpty())
+    }
+
+    @Test
+    fun `autopilot plan save load revalidate and delete`() = runTest {
+        val now = 1_800_000_000_000L
+        val day = 86_400_000L
+        val otp = media(1501L, "Screenshot_OTP.png", "Screenshots", 500_000L, now - 2 * day)
+        val blurry = media(1502L, "blurry.jpg", "Camera", 2_000_000L, now - 5 * day)
+        val store = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = FakeGalleryDataSource(mutableListOf(otp, blurry)),
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(
+                mapOf(
+                    otp.id to MediaInsight(otp.id, 100L, 1L, 100.0, 120.0, true, ScreenshotCategory.OTP_CODE),
+                    blurry.id to MediaInsight(blurry.id, 100L, 2L, 5.0, 100.0, true, ScreenshotCategory.NONE)
+                )
+            ),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.setAutopilotOpen(true)
+        advanceUntilIdle()
+        viewModel.saveCurrentPlan()
+        advanceUntilIdle()
+
+        val savedList = viewModel.uiState.value.savedPlans
+        assertEquals(1, savedList.size)
+        val saved: SavedCleanupPlan = savedList.first()
+        assertEquals(setOf(otp.id, blurry.id), saved.candidateIds.toSet())
+        assertTrue(saved.savedBytes > 0L)
+
+        // Protect OTP after saving, then load: only the still-valid item opens.
+        viewModel.setMediaProtected(otp.id, true)
+        advanceUntilIdle()
+        viewModel.loadSavedPlan(saved)
+        advanceUntilIdle()
+        val loadedDeck = viewModel.uiState.value.sessionEngine.deck.map { it.id }
+        assertEquals(listOf(blurry.id), loadedDeck)
+        assertTrue(viewModel.uiState.value.decisions.isEmpty())
+
+        viewModel.closeFocusedStudio()
+        viewModel.deleteSavedPlan(saved)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.savedPlans.isEmpty())
+    }
+
     private fun media(
         id: Long,
         name: String,
@@ -820,6 +1145,9 @@ class SiftViewModelTest {
         var failAllSaves = false
         var throwOnSave = false
         var deleteReturnsZero = false
+        var saveGate: CompletableDeferred<Unit>? = null
+        val exactShaById = mutableMapOf<Long, String>()
+        override suspend fun readExactDigest(item: MediaItem): String? = exactShaById[item.id]
         override suspend fun loadGalleryMedia(): List<MediaItem> = items.toList()
         override suspend fun loadPhoneTrashMedia(): List<MediaItem> = emptyList()
         override suspend fun readExifDetails(item: MediaItem): MediaExifDetails? = null
@@ -830,6 +1158,7 @@ class SiftViewModelTest {
             return uriStrings.size
         }
         override suspend fun saveItemsToAlbum(items: List<MediaItem>, albumName: String): AlbumSaveResult {
+            saveGate?.await()
             if (throwOnSave) throw IllegalStateException("save failed")
             if (failAllSaves) return AlbumSaveResult(failedCount = items.size)
             val skipped = items.filter { it.id in skippedIds }
@@ -854,11 +1183,16 @@ class SiftViewModelTest {
         }
     }
 
+    /** Mirrors the SQLite log rules: log rows are appended only on real decision changes. */
     private class FakeTriageStore : TriageStore {
         val decisions = mutableMapOf<Long, TriageDecision>()
         val protectedIds = mutableSetOf<Long>()
+        val digests = mutableMapOf<Long, ExactDigest>()
+        val facts = mutableMapOf<Long, ScreenshotFacts>()
         private val sizes = mutableMapOf<Long, Long>()
-        private val timestamps = mutableMapOf<Long, Long>()
+        private val log = mutableListOf<DecisionLogEntry>()
+        private val savedPlans = mutableListOf<SavedCleanupPlan>()
+        private var nextPlanId = 1L
         private val insights = mutableMapOf<Long, MediaInsight>()
 
         override suspend fun getAllDecisions(): Map<Long, TriageDecision> = decisions.toMap()
@@ -868,10 +1202,7 @@ class SiftViewModelTest {
         }
 
         override suspend fun getRecentDecisionLog(sinceMs: Long): List<DecisionLogEntry> =
-            decisions.entries.mapNotNull { (id, dec) ->
-                val ts = timestamps[id] ?: 0L
-                if (ts >= sinceMs) DecisionLogEntry(id, dec, sizes[id] ?: 0L, ts) else null
-            }
+            log.filter { it.updatedAtMs >= sinceMs }
 
         override suspend fun getTotalCommittedReclaimedBytes(): Long = decisions
             .filterValues { it == TriageDecision.COMMITTED_TRASH }
@@ -879,22 +1210,22 @@ class SiftViewModelTest {
             .sumOf { sizes[it] ?: 0L }
 
         override suspend fun upsertDecision(mediaId: Long, decision: TriageDecision, sizeBytes: Long, timestampMs: Long) {
-            decisions[mediaId] = decision
-            sizes[mediaId] = sizeBytes
-            timestamps[mediaId] = timestampMs
+            upsertDecisions(listOf(Triple(mediaId, decision, sizeBytes)), timestampMs)
         }
 
         override suspend fun upsertDecisions(entries: List<Triple<Long, TriageDecision, Long>>, timestampMs: Long) {
             for ((id, dec, size) in entries) {
+                if (decisions[id] == dec) continue
                 decisions[id] = dec
                 sizes[id] = size
-                timestamps[id] = timestampMs
+                log.add(DecisionLogEntry(id, dec, size, timestampMs))
             }
         }
 
         override suspend fun removeDecision(mediaId: Long) {
             decisions.remove(mediaId)
-            timestamps.remove(mediaId)
+            sizes.remove(mediaId)
+            removeLatestLog(mediaId)
         }
 
         override suspend fun undoDecision(
@@ -903,24 +1234,29 @@ class SiftViewModelTest {
             sizeBytes: Long,
             timestampMs: Long
         ) {
+            val existing = decisions[mediaId]
             if (previousDecision == null) {
                 decisions.remove(mediaId)
-                sizes.remove(mediaId)
-                timestamps.remove(mediaId)
             } else {
                 decisions[mediaId] = previousDecision
-                sizes[mediaId] = sizeBytes
-                // Undo removes the latest log row for this item.
-                timestamps.remove(mediaId)
             }
+            sizes[mediaId] = sizeBytes
+            // Undo removes the latest log row only if the decision actually changed.
+            if (existing != previousDecision) removeLatestLog(mediaId)
+        }
+
+        private fun removeLatestLog(mediaId: Long) {
+            val index = log.indexOfLast { it.mediaId == mediaId }
+            if (index >= 0) log.removeAt(index)
         }
 
         override suspend fun clearNonCommittedDecisions() {
             val toRemove = decisions.filterValues { it != TriageDecision.COMMITTED_TRASH }.keys.toList()
             toRemove.forEach {
                 decisions.remove(it)
-                timestamps.remove(it)
+                sizes.remove(it)
             }
+            log.removeAll { it.decision != TriageDecision.COMMITTED_TRASH }
         }
 
         override suspend fun getAllInsights(): Map<Long, MediaInsight> = insights.toMap()
@@ -930,6 +1266,42 @@ class SiftViewModelTest {
         }
 
         override suspend fun clearInsights() = insights.clear()
+
+        override suspend fun getAllDigests(): Map<Long, ExactDigest> = digests.toMap()
+        override suspend fun upsertDigests(digests: List<ExactDigest>) {
+            digests.forEach { this.digests[it.mediaId] = it }
+        }
+
+        override suspend fun getScreenshotFacts(): Map<Long, ScreenshotFacts> = facts.toMap()
+        override suspend fun upsertScreenshotFacts(facts: List<Pair<Long, ScreenshotFacts>>) {
+            facts.forEach { (id, entry) -> this.facts[id] = entry }
+        }
+
+        override suspend fun clearScreenshotFacts() = facts.clear()
+
+        override suspend fun getSavedPlans(): List<SavedCleanupPlan> = savedPlans.sortedByDescending { it.createdAtMs }
+        override suspend fun savePlan(plan: SavedCleanupPlan): Long {
+            val id = if (plan.id > 0L) plan.id else nextPlanId++
+            savedPlans.removeAll { it.id == id }
+            savedPlans.add(plan.copy(id = id))
+            return id
+        }
+
+        override suspend fun deletePlan(planId: Long) {
+            savedPlans.removeAll { it.id == planId }
+        }
+
+        override suspend fun pruneInsights(validIds: Set<Long>) {
+            insights.keys.retainAll(validIds)
+        }
+
+        override suspend fun pruneDigests(validIds: Set<Long>) {
+            digests.keys.retainAll(validIds)
+        }
+
+        override suspend fun pruneScreenshotFacts(validIds: Set<Long>) {
+            facts.keys.retainAll(validIds)
+        }
     }
 
     private class FakeSettingsRepository : SettingsRepository {
@@ -960,7 +1332,12 @@ class SiftViewModelTest {
         }
         override suspend fun setProtectedFolders(folders: Set<String>) {
             flow.value = flow.value.copy(protectedFolders = folders)
-            // Keep any parenthesized settings used by the app lock / backup settings flow intact.
+        }
+        override suspend fun setScreenshotIndexEnabled(enabled: Boolean) {
+            flow.value = flow.value.copy(screenshotIndexEnabled = enabled)
+        }
+        override suspend fun replaceAllSettings(settings: UserSettings) {
+            flow.value = settings
         }
     }
 
@@ -983,14 +1360,24 @@ class SiftViewModelTest {
     }
 
     private class FakeMediaAnalyzer(
-        private val predefined: Map<Long, MediaInsight>
+        private val predefined: Map<Long, MediaInsight>,
+        private val digests: Map<Long, ExactDigest> = emptyMap(),
+        private val facts: Map<Long, ScreenshotFacts> = emptyMap()
     ) : MediaAnalyzer {
-        override fun analyzeMissing(items: List<MediaItem>, existingInsights: Map<Long, MediaInsight>): Flow<AnalysisProgress> {
+        override fun analyzeMissing(
+            items: List<MediaItem>,
+            existingInsights: Map<Long, MediaInsight>,
+            existingDigests: Map<Long, ExactDigest>,
+            existingFacts: Map<Long, ScreenshotFacts>
+        ): Flow<AnalysisProgress> {
+            val total = predefined.size + digests.size + facts.size
             return flowOf(
                 AnalysisProgress(
-                    processed = predefined.size,
-                    total = predefined.size,
-                    latestBatch = predefined
+                    processed = total,
+                    total = total,
+                    latestBatch = predefined,
+                    latestDigests = digests,
+                    latestFacts = facts
                 )
             )
         }

@@ -15,13 +15,17 @@ Sift is designed to work without internet access.
 |---|---|---|---|
 | Swipe decisions (keep, bin, star, later, trashed) | SQLite `sift_triage.db`, table `triage_decisions` | Remember what you sorted | Settings → Reset sorting history; clearing app data |
 | Activity log (decision, size, time) | SQLite `decision_log` | Weekly goal and streak statistics | Reset sorting history removes non-committed rows; clearing app data removes all |
-| Analysis cache (perceptual hash, sharpness, brightness, screenshot category) | SQLite `media_insights` | Avoid re-analyzing unchanged media | Clearing app data; a clear-insights control exists in the data layer |
+| Analysis cache (perceptual hash, sharpness, brightness, highlight/shadow clipping, screenshot category, analysis version) | SQLite `media_insights` | Avoid re-analyzing unchanged media | Clearing app data; orphan rows are pruned automatically on full access |
+| Exact-content digests (size, modified time, SHA-256, head/tail probe) | SQLite `exact_digests` | Prove byte-identical copies without re-reading files; only files sharing a size with another item, max 256 MB | Clearing app data; orphan rows are pruned automatically |
+| Screenshot facts (dates, expiry, amounts, merchant, links, reference codes, OTP-present flag) | SQLite `screenshot_facts` | Optional Screenshot inbox | Off by default; Screenshot inbox → Clear screenshot index; clearing app data |
+| Saved Autopilot plans (name, request, candidate IDs, bytes, time) | SQLite `saved_cleanup_plans` | Resume a review plan later | Delete each plan; clearing app data |
+| Privacy shield startup flag | SharedPreferences `sift_privacy_shield` | Apply screenshot blocking before the first frame | Updated from settings; clearing app data |
 | Protected media IDs and protected folders | SQLite `protected_media`, DataStore `protected_folders` | Keep protected media out of cleanup plans | Unprotect item/folder; clearing app data |
 | Settings (theme, swipe feel, lock options, album covers, weekly goal, etc.) | DataStore `sift_settings` | Remember preferences | Clearing app data |
 | Pending trash batch | SharedPreferences `sift_pending_trash` | Finish an Android trash confirmation after process death | Cleared automatically after the confirmation completes |
 | Widget snapshot (counts, bytes, streak, locked flag) | SharedPreferences widget store | Draw the home-screen widget | Clearing app data; widget hides counts when app lock is on |
 
-OCR runs on-device with bundled ML Kit text recognition. Sift currently stores only the resulting category (for example Temporary OTP or Payment receipt), not the recognized text. Features that will add a local extracted-text index must make it opt-in and independently clearable.
+OCR runs on-device with bundled ML Kit text recognition. Sift stores the resulting category (for example Temporary OTP or Payment receipt). The optional Screenshot inbox (off by default) additionally stores derived facts only: dates, expiry date, amounts, merchant names, links, reference codes and a boolean "contains OTP code" flag. Sift never stores raw OCR text or OTP digits. The index is independently clearable from the Screenshot inbox or Settings. Analysis runs on-device; nothing leaves the phone.
 
 ## Permissions and what they are used for
 
@@ -39,7 +43,7 @@ Transitive libraries (Glance/WorkManager) add `FOREGROUND_SERVICE`, `RECEIVE_BOO
 
 ## Backups
 
-Android cloud backup is disabled (`android:allowBackup="false"`). You can manually export a JSON backup of settings and decisions to a file you choose. Protect that file; it contains your decision history, not your photos. Current backup format v1 does not include protected IDs/folders (planned for v2).
+Android cloud backup is disabled (`android:allowBackup="false"`). You can manually export a JSON backup to a file you choose. Format v2 contains decisions, settings, protected folders, protected item IDs and the screenshot-index setting. It does not contain photos, raw OCR text, screenshot facts or digests. Older v1 files still import. Protect the backup file; it contains your decision history and protection choices.
 
 ## Children, data sales, changes
 

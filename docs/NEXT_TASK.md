@@ -4,23 +4,19 @@ You are continuing development of Sift (offline Android gallery manager, package
 
 ## Current state
 
-- Last verified: `./gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain` → BUILD SUCCESSFUL; 9 suites, 61 tests, 0 failures; lint 0 errors, 22 warnings.
-- Storage Autopilot v1 exists: `domain/CleanupPlanner.kt` (targets/modes/exclusions/retained copy/shortfall/revalidation), `domain/ProtectionEngine.kt` (HARD/SOFT/REVIEW), SQLite `protected_media` (schema v4), `protectedFolders` in DataStore, `ui/screens/AutopilotSheet.kt`, Home card, ViewModel actions, review deck via `MissionType.AUTOPILOT_PLAN`.
-- ScreenshotCategory is `UNKNOWN, NONE, OTP_CODE, PAYMENT_RECEIPT, MEME_QUOTE, NOTES_DOC`. Payment receipts and notes are soft-protected and never in the OTP mission.
-- Same-folder Bin undo now covers non-deck items.
+- Last verified: `./gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain` → BUILD SUCCESSFUL; 14 suites, 91 tests, 0 failures; lint 0 errors, 22 warnings, 1 hint.
+- Schema v5. All 10 tasks from the previous NEXT_TASK list are done except device-only benchmark measurement (fixture test exists).
+- New engines: `ExactDuplicateFinder`, `BestShotEngine`, `ScreenshotExtractor` + `ScreenshotInboxClassifier` + `ScreenshotFactsCodec`, `CleanupSimulator` + `SavedCleanupPlans`, backup v2, schema v5 tables (`exact_digests`, `screenshot_facts`, `saved_cleanup_plans`).
 
 ## Exact next tasks (in order, pick highest value)
 
-1. **Byte-identical duplicate engine (Release B, item 1).** Add a pure Kotlin `ExactDuplicateFinder` (group by size → cheap prefix/suffix probe via injectable stream/digest → full SHA-256), persist digest cache (new table or columns, schema v5 migration, add default methods to `TriageStore`), add `CleanupCategory.VERIFIED_IDENTICAL` (risk 0/1, label "Verified identical copies", never claim until digest confirmed), exclude protected and keep one copy per digest group, add unit tests with temp files/fixture bytes, wire digest computation incrementally in analysis with size cap policy documented. Revalidate digest before execution.
-2. **Backup v2 including protection.** Encode `protectedFolders` and protected IDs (format version 2, decode v1 still works). Update `BackupCodec` + tests.
-3. **App lock first-frame fix + album-save deck lock.** Move `FLAG_SECURE` into `MainActivity.onCreate` before `setContent` (needs initial settings read or WindowManager in callback); disable deck swipe/flick while `isSavingToAlbum` or resolve conflicts using latest decisions; add tests.
-4. **Weekly stats compensation tests.** Undo swipe, reset history, restore from bin, album save: assert `decision_log` rows and `StreakStatsCalculator` values; fix any gaps found.
-5. **Analysis cache hygiene.** Prune insight rows whose media IDs are gone when access is FULL (`TriageStore.pruneInsights(validIds)` default no-op + SQLite delete in chunks), add `analysisVersion` to `MediaInsight` (DB migration) and re-analyze when version differs.
-6. **Screenshot Intelligence inbox (Release B).** Pure extractor (`ScreenshotExtractor`): dates/expiry via `java.time` with locale-aware formats (Indian DD/MM/YYYY etc.), amounts/currency, merchant, URLs, PNR/UTR patterns; do not persist raw OTP values; sections (likely expired, upcoming, financial records, study material, needs review); actions (copy text, protect, calendar intent, open link only after confirm); unit tests. Keep OCR index opt-in/clearable.
-7. **Cleanup Simulator + saved plans.** Use `CleanupPlanner` with hypothetical requests (exclude camera, protect documents, only chat, top-N largest, etc.), dedupe overlaps, show current/potential/remaining/workload/protected; allow saving a plan (DataStore/table) and revalidating on load.
-8. **Best Shot engine.** Pure scoring using existing sharpness/brightness + highlight/shadow clipping ratio (extend quality analyzer grid, keep cache compatible), explanations, multiple suggestions, manual override. Face detection only if a bundled offline dependency passes size/license review; otherwise document limitation.
-9. **Performance fixtures + benchmarks** when a device is available; record real numbers in `docs/PERFORMANCE_BASELINE.md`.
-10. **Docs/CI polish:** README screenshots plan, Play listing draft, Data Safety draft (based on real behavior), release checklist, model/dependency attribution.
+1. **Deterministic search (Release C).** Pure parser for natural queries: date ranges ("last month", "2025", "before dec 2024", "on this day"), type (photo/video/screenshot), size ("over 5 mb"), duration, folder/bucket, screenshot category, quality (blurry/duplicate/verified copy), EXIF camera. Index layer uses MediaItem fields + MediaInsight + ScreenshotFacts (no raw OCR text). Add search sheet + results grid, saved smart collections from queries (DataStore or table), tests.
+2. **Preference learning (Release C, optional, must be viewable/resettable/disable-able).** Pure time-decayed folder/category/bucket preference model used only to order review suggestions (Quick Sprint / mission ordering); never bypasses protection or decisions; off by default; tests.
+3. **Video intelligence (Release C).** Metadata-based classifier (size, duration, screen recording, chat video, 4K/heavy flags) with tests. Keyframe sampling/trim export need MediaMetadataRetriever/MediaMuxer and a device — keep as documented device-pending or skip honestly.
+4. **Privacy Inspector (Release C).** Combine EXIF GPS, screenshot facts (links, OTP flag), chat copies into a per-item risk view in share/details. Pixel redaction export needs bitmap drawing + MediaStore write and a device; implement only if it can be honest and tested, else document.
+5. **Release D items:** Gallery Time Machine monthly growth (pure, from MediaStore dates) + local snapshots; SIFT Radar opt-in new-clutter detection (pure + DataStore; notifications need device); Gallery Wrapped recap (pure stats + Compose; image export needs device); design tokens/reduced motion; accessibility pass (weekly ring semantics, TalkBack labels, large fonts, landscape/tablet); Baseline Profiles/Macrobenchmark when a device exists.
+6. **Release E:** build synthetic OCR + duplicate evaluation fixtures (image files), record confusion matrix and precision/recall; device validation matrix; signed release with owner keystore; Play submission using `docs/PLAY_LISTING_DRAFT.md`, `docs/DATA_SAFETY_DRAFT.md`, `docs/RELEASE_CHECKLIST.md`.
+7. **Device verification (blocked):** all UI sheets (Autopilot, Screenshot inbox, Settings), lock first frame, MediaStore trash/restore, real-file digest read/revalidation, OCR + facts indexing, album-save lock, 4K share remux, voice, sensors, widget.
 
 ## Commands
 
@@ -28,6 +24,8 @@ You are continuing development of Sift (offline Android gallery manager, package
 ./gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain
 ```
 Test report XML: `app/build/test-results/testDebugUnitTest/*.xml`; lint text: `app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt`.
+
+Note: full check set can take >2 minutes; run in background to a log file when needed.
 
 ## Rules to keep
 

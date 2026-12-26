@@ -78,6 +78,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sohail.sift.data.local.PrivacyShieldStore
 import com.sohail.sift.data.media.MediaAccessLevel
 import com.sohail.sift.data.media.PermissionManager
 import com.sohail.sift.data.media.PrivacyShareHelper
@@ -94,6 +95,7 @@ import com.sohail.sift.ui.screens.AutopilotSheet
 import com.sohail.sift.ui.screens.BinReviewScreen
 import com.sohail.sift.ui.screens.HomeHubScreen
 import com.sohail.sift.ui.screens.PermissionOnboardingScreen
+import com.sohail.sift.ui.screens.ScreenshotInboxSheet
 import com.sohail.sift.ui.screens.SettingsSheet
 import com.sohail.sift.ui.screens.SimilarCompareScreen
 import com.sohail.sift.ui.screens.SwipeDeckScreen
@@ -126,6 +128,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Apply the privacy shield before the first frame, using the synchronous startup flag.
+        if (PrivacyShieldStore.isSecureEnabled(this)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         enableEdgeToEdge()
         handleWidgetLaunchIntent(intent)
         setContent {
@@ -278,6 +284,7 @@ fun SiftAppRoot(
     // Privacy shield: blocks screenshots and recents preview when enabled.
     val secureScreen = state.settings.blockScreenshots || state.settings.appLockEnabled
     SideEffect {
+        PrivacyShieldStore.setSecureEnabled(context.applicationContext, secureScreen)
         val window = activity?.window ?: return@SideEffect
         if (secureScreen) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -369,6 +376,7 @@ fun SiftAppRoot(
         state.albumPickerTargetItems.isEmpty() &&
         !state.isSettingsOpen &&
         !state.isAutopilotOpen &&
+        !state.isScreenshotInboxOpen &&
         !state.isSavingToAlbum &&
         !state.isSimilarCompareOpen
 
@@ -500,7 +508,8 @@ fun SiftAppRoot(
                                 onGrantMoreAccess = {
                                     permissionLauncher.launch(PermissionManager.requiredMediaPermissions())
                                 },
-                                onOpenAutopilot = { viewModel.setAutopilotOpen(true) }
+                                onOpenAutopilot = { viewModel.setAutopilotOpen(true) },
+                                onOpenScreenshotInbox = { viewModel.setScreenshotInboxOpen(true) }
                             )
                         }
                         "bin" -> {
@@ -647,7 +656,23 @@ fun SiftAppRoot(
                 onToggleCategory = viewModel::toggleAutopilotCategory,
                 onToggleProtectedFolder = viewModel::toggleProtectedFolder,
                 onStartReview = viewModel::startAutopilotReview,
+                onSavePlan = viewModel::saveCurrentPlan,
+                onLoadSavedPlan = viewModel::loadSavedPlan,
+                onDeleteSavedPlan = viewModel::deleteSavedPlan,
                 onDismiss = { viewModel.setAutopilotOpen(false) }
+            )
+        }
+
+        if (state.isScreenshotInboxOpen) {
+            ScreenshotInboxSheet(
+                state = state,
+                onToggleProtect = viewModel::setMediaProtected,
+                onEnableIndex = { viewModel.updateScreenshotIndexEnabled(true) },
+                onClearIndex = viewModel::clearScreenshotIndex,
+                onInspectItem = { uri ->
+                    state.allMedia.firstOrNull { it.uriString == uri }?.let(viewModel::openDetailsFor)
+                },
+                onDismiss = { viewModel.setScreenshotInboxOpen(false) }
             )
         }
 
@@ -699,6 +724,8 @@ fun SiftAppRoot(
                     importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
                 },
                 onResetSortingHistory = viewModel::resetSortingHistory,
+                onScreenshotIndexChanged = viewModel::updateScreenshotIndexEnabled,
+                onClearScreenshotIndex = viewModel::clearScreenshotIndex,
                 onDismiss = { viewModel.setSettingsOpen(false) }
             )
         }

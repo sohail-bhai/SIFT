@@ -9,93 +9,189 @@ import android.os.Build
 import android.util.Size
 import androidx.core.graphics.scale
 import androidx.core.net.toUri
+import com.sohail.sift.data.local.SettingsRepository
 import com.sohail.sift.data.local.TriageStore
 import com.sohail.sift.data.media.MediaAnalyzer
 import com.sohail.sift.data.model.MediaInsight
 import com.sohail.sift.data.model.MediaItem
 import com.sohail.sift.data.model.ScreenshotCategory
+import com.sohail.sift.domain.ExactDigest
+import com.sohail.sift.domain.ExactDuplicateFinder
+import com.sohail.sift.domain.ScreenshotExtractor
+import com.sohail.sift.domain.ScreenshotFacts
 import com.sohail.sift.domain.ScreenshotTextClassifier
+import com.sohail.sift.domain.StreamDigestSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 
 data class AnalysisProgress(
     val processed: Int,
     val total: Int,
-    val latestBatch: Map<Long, MediaInsight>
+    val latestBatch: Map<Long, MediaInsight>,
+    val latestDigests: Map<Long, ExactDigest> = emptyMap(),
+    val latestFacts: Map<Long, ScreenshotFacts> = emptyMap()
 )
 
 /**
- * Incrementally computes 64-bit dHash and Laplacian sharpness/brightness scores on small thumbnails
- * and caches results in SQLite keyed by (mediaId, dateModifiedSec).
+ * Incrementally computes:
+ * - 64-bit dHash, Laplacian sharpness, brightness and clipping ratios on small thumbnails,
+ * - full SHA-256 digests only for files that share a size with another gallery item (size cap 256 MB),
+ * - OCR category for screenshots,
+ * - optional derived screenshot facts (dates, amounts, merchants, URLs, reference codes) when the
+ *   Screenshot Intelligence index is turned on. Raw OCR text and OTP digits are never stored.
+ *
+ * Results are cached in SQLite keyed by (mediaId, dateModifiedSec, analysis version).
  */
 class MediaAnalysisCoordinator(
     private val context: Context,
-    private val triageStore: TriageStore
+    private val triageStore: TriageStore,
+    private val settingsRepository: SettingsRepository? = null
 ) : MediaAnalyzer {
 
     private val resolver = context.contentResolver
 
     override fun analyzeMissing(
         items: List<MediaItem>,
-        existingInsights: Map<Long, MediaInsight>
+        existingInsights: Map<Long, MediaInsight>,
+        existingDigests: Map<Long, ExactDigest>,
+        existingFacts: Map<Long, ScreenshotFacts>
     ): Flow<AnalysisProgress> = flow {
+        val indexEnabled = settingsRepository?.let { repo ->
+            runCatching { repo.settingsFlow.first().screenshotIndexEnabled }.getOrDefault(false)
+        } ?: false
+
+        val pendingDigestsEstimate = runCatching {
+            ExactDuplicateFinder.missingDigestCount(items, existingDigests)
+        }.getOrDefault(0)
+
         val pending = items.filter { item ->
             if (item.isVideo) return@filter false
             val cached = existingInsights[item.id]
-            val missingQuality = cached == null || !cached.isAnalyzed || cached.dateModifiedSec != item.dateModifiedSec
+            val sameVersion = cached != null && cached.isAnalyzed &&
+                cached.dateModifiedSec == item.dateModifiedSec &&
+                cached.analysisVersion >= MediaInsight.CURRENT_ANALYSIS_VERSION
+            val missingQuality = !sameVersion
             val missingOcr = MissionClassifier.isScreenshot(item) &&
                 (cached?.screenshotCategory ?: ScreenshotCategory.UNKNOWN) == ScreenshotCategory.UNKNOWN
-            missingQuality || missingOcr
+            val missingFacts = indexEnabled && MissionClassifier.isScreenshot(item) && sameVersion &&
+                cached?.screenshotCategory != null &&
+                cached.screenshotCategory != ScreenshotCategory.UNKNOWN &&
+                existingFacts[item.id] == null
+            missingQuality || missingOcr || missingFacts
         }
 
-        if (pending.isEmpty()) {
+        val total = pendingDigestsEstimate + pending.size
+        if (total == 0) {
             emit(AnalysisProgress(0, 0, emptyMap()))
             return@flow
         }
 
-        val dbBatch = mutableListOf<MediaInsight>()
-        val deltaMap = HashMap<Long, MediaInsight>()
         var processed = 0
-        val total = pending.size
+        val digestDelta = HashMap<Long, ExactDigest>()
+        if (pendingDigestsEstimate > 0) {
+            val source = StreamDigestSource { mediaItem ->
+                runCatching { resolver.openInputStream(mediaItem.uriString.toUri()) }.getOrNull()
+            }
+            ExactDuplicateFinder.findGroups(
+                items = items,
+                cached = existingDigests,
+                source = source,
+                onDigests = { chunk ->
+                    triageStore.upsertDigests(chunk)
+                    chunk.forEach { digestDelta[it.mediaId] = it }
+                    emit(
+                        AnalysisProgress(
+                            processed = processed + chunk.size,
+                            total = total,
+                            latestBatch = emptyMap(),
+                            latestDigests = digestDelta.toMap()
+                        )
+                    )
+                }
+            )
+            // Report the digest pass as done even when the probe filter skipped full hashing.
+            processed = pendingDigestsEstimate
+        }
+
+        val dbBatch = mutableListOf<MediaInsight>()
+        val factBatch = mutableListOf<Pair<Long, ScreenshotFacts>>()
+        val deltaMap = HashMap<Long, MediaInsight>()
+        val factDelta = HashMap<Long, ScreenshotFacts>()
+        var processedInsights = 0
 
         for (item in pending) {
             currentCoroutineContext().ensureActive()
-            val insight = analyzeSingleItem(item, existingInsights[item.id])
-            if (insight != null) {
+            val analyzed = analyzeSingleItem(item, existingInsights[item.id], indexEnabled, existingFacts)
+            if (analyzed != null) {
+                val (insight, facts) = analyzed
                 dbBatch.add(insight)
                 deltaMap[insight.mediaId] = insight
+                if (facts != null) {
+                    factBatch.add(insight.mediaId to facts)
+                    factDelta[insight.mediaId] = facts
+                }
             }
-            processed++
+            processedInsights++
 
-            if (processed % 64 == 0 || processed == total) {
+            val isLast = processedInsights == pending.size
+            if (processedInsights % 64 == 0 || isLast) {
                 if (dbBatch.isNotEmpty()) {
                     triageStore.upsertInsights(dbBatch.toList())
                     dbBatch.clear()
                 }
-                emit(AnalysisProgress(processed = processed, total = total, latestBatch = deltaMap.toMap()))
+                if (factBatch.isNotEmpty()) {
+                    triageStore.upsertScreenshotFacts(factBatch.toList())
+                    factBatch.clear()
+                }
+                emit(
+                    AnalysisProgress(
+                        processed = processed + processedInsights,
+                        total = total,
+                        latestBatch = deltaMap.toMap(),
+                        latestFacts = factDelta.toMap()
+                    )
+                )
                 deltaMap.clear()
+                factDelta.clear()
                 // Yield briefly so UI rendering and thermal headroom stay responsive on huge libraries.
                 delay(8)
             }
+        }
+        if (pending.isEmpty()) {
+            emit(AnalysisProgress(processed = total, total = total, latestBatch = emptyMap()))
         }
     }.flowOn(Dispatchers.IO)
 
     private suspend fun analyzeSingleItem(
         item: MediaItem,
-        existing: MediaInsight?
-    ): MediaInsight? {
+        existing: MediaInsight?,
+        indexEnabled: Boolean,
+        existingFacts: Map<Long, ScreenshotFacts>
+    ): Pair<MediaInsight, ScreenshotFacts?>? {
         val uri = item.uriString.toUri()
         val isScreenshot = MissionClassifier.isScreenshot(item)
+        val sameVersion = existing != null && existing.isAnalyzed &&
+            existing.dateModifiedSec == item.dateModifiedSec &&
+            existing.analysisVersion >= MediaInsight.CURRENT_ANALYSIS_VERSION
 
-        val qualityResult: Pair<Long, QualityMetrics> = (if (
-            existing != null && existing.isAnalyzed && existing.dateModifiedSec == item.dateModifiedSec
-        ) {
-            existing.dHash to QualityMetrics(existing.sharpnessScore, existing.meanBrightness)
+        val cachedInsight = if (sameVersion) existing else null
+        val qualityResult: Pair<Long, QualityMetrics> = (if (cachedInsight != null) {
+            Triple(
+                cachedInsight.dHash,
+                QualityMetrics(
+                    sharpnessScore = cachedInsight.sharpnessScore,
+                    meanBrightness = cachedInsight.meanBrightness,
+                    highlightClippingRatio = cachedInsight.highlightClippingRatio,
+                    shadowClippingRatio = cachedInsight.shadowClippingRatio
+                ),
+                true
+            )
         } else {
             runCatching {
                 val bitmap = loadSmallThumbnail(uri) ?: return@runCatching null
@@ -109,39 +205,56 @@ class MediaAnalysisCoordinator(
                         width = qualityGridSize,
                         height = qualityGridSize
                     )
-                    dHash to quality
+                    Triple(dHash, quality, true)
                 } finally {
                     bitmap.recycle()
                 }
             }.getOrNull()
-        }) ?: return null
+        })?.let { (hash, metrics, _) -> hash to metrics } ?: return null
 
-        val screenshotCategory = if (!isScreenshot) {
-            ScreenshotCategory.NONE
-        } else if (existing != null &&
-            existing.dateModifiedSec == item.dateModifiedSec &&
-            existing.screenshotCategory != ScreenshotCategory.UNKNOWN
-        ) {
-            existing.screenshotCategory
+        val category: ScreenshotCategory
+        var facts: ScreenshotFacts? = null
+
+        if (!isScreenshot) {
+            category = ScreenshotCategory.NONE
         } else {
-            val recognizedText = ScreenshotOcrRecognizer.recognizeText(context, uri)
-            if (recognizedText == null) {
-                // OCR failed or was cancelled: keep UNKNOWN so the next session retries it.
-                existing?.screenshotCategory ?: ScreenshotCategory.UNKNOWN
+            val cachedCategory = existing?.screenshotCategory ?: ScreenshotCategory.UNKNOWN
+            val categoryKnown = sameVersion && cachedCategory != ScreenshotCategory.UNKNOWN
+            val needsFacts = indexEnabled && existingFacts[item.id] == null
+            if (categoryKnown && !needsFacts) {
+                category = cachedCategory
             } else {
-                ScreenshotTextClassifier.classify(recognizedText, item.width, item.height)
+                val recognizedText = ScreenshotOcrRecognizer.recognizeText(context, uri)
+                if (recognizedText == null) {
+                    // OCR failed or was cancelled: keep UNKNOWN so the next session retries it.
+                    category = existing?.screenshotCategory ?: ScreenshotCategory.UNKNOWN
+                } else {
+                    val classified = if (categoryKnown) {
+                        cachedCategory
+                    } else {
+                        ScreenshotTextClassifier.classify(recognizedText, item.width, item.height)
+                    }
+                    if (indexEnabled) {
+                        facts = ScreenshotExtractor.extract(recognizedText, categoryHint = classified).toFacts()
+                    }
+                    category = classified
+                }
             }
         }
 
-        return MediaInsight(
+        val insight = MediaInsight(
             mediaId = item.id,
             dateModifiedSec = item.dateModifiedSec,
             dHash = qualityResult.first,
             sharpnessScore = qualityResult.second.sharpnessScore,
             meanBrightness = qualityResult.second.meanBrightness,
             isAnalyzed = true,
-            screenshotCategory = screenshotCategory
+            screenshotCategory = category,
+            highlightClippingRatio = qualityResult.second.highlightClippingRatio,
+            shadowClippingRatio = qualityResult.second.shadowClippingRatio,
+            analysisVersion = MediaInsight.CURRENT_ANALYSIS_VERSION
         )
+        return insight to facts
     }
 
     private fun loadSmallThumbnail(uri: Uri): Bitmap? {

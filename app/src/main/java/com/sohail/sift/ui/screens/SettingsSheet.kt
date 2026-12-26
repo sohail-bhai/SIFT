@@ -78,6 +78,8 @@ fun SettingsSheet(
     onAppLockDelayChanged: (AppLockDelay) -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
+    onScreenshotIndexChanged: (Boolean) -> Unit = {},
+    onClearScreenshotIndex: () -> Unit = {},
     deviceSecure: Boolean = true
 ) {
     var confirmReset by remember { mutableStateOf(false) }
@@ -89,7 +91,8 @@ fun SettingsSheet(
 
     val showSecurity = matches("Privacy & security", "App lock", "device PIN", "biometric", "device lock") ||
         (settings.appLockEnabled && matches("App lock delay", "Immediately", "1 minute", "5 minutes", "after")) ||
-        matches("Block screenshots", "recents preview", "screen capture")
+        matches("Block screenshots", "recents preview", "screen capture") ||
+        matches("Screenshot index", "screenshot facts", "screenshot inbox", "clear screenshot index")
     val showFeel = matches(
         "Swipe feel", "Swap Left / Right swipes", "Tactile haptic feedback", "Swipe sounds",
         "Shake to shuffle", "Voice swipe", "Autoplay videos", "filmstrip"
@@ -209,6 +212,23 @@ fun SettingsSheet(
                         checked = settings.blockScreenshots,
                         onCheckedChange = onBlockScreenshotsChanged
                     )
+                }
+                if (matches("Screenshot index", "screenshot facts", "screenshot inbox", "clear screenshot index")) {
+                    SettingsSwitchRow(
+                        title = "Screenshot index (optional)",
+                        subtitle = "Offline facts from screenshots: dates, amounts, links. Never raw codes. Stays on this phone.",
+                        checked = settings.screenshotIndexEnabled,
+                        onCheckedChange = onScreenshotIndexChanged
+                    )
+                    if (settings.screenshotIndexEnabled) {
+                        OutlinedButton(
+                            onClick = onClearScreenshotIndex,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Clear screenshot index")
+                        }
+                    }
                 }
             }
 
