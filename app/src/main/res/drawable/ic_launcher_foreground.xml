@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Back tilted card -->
+    <path
+        android:fillColor="#212630"
+        android:pathData="M34,30 L74,24 C77.3,23.5 80.3,25.8 80.8,29.1 L86.5,69.1 C87,72.4 84.7,75.4 81.4,75.9 L41.4,81.6 C38.1,82.1 35.1,79.8 34.6,76.5 L28.9,36.5 C28.4,33.2 30.7,30.2 34,30 Z" />
+    <!-- Front primary photo card -->
+    <path
+        android:fillColor="#F4F5F7"
+        android:pathData="M32,28 L68,28 C71.3,28 74,30.7 74,34 L74,74 C74,77.3 71.3,80 68,80 L32,80 C28.7,80 26,77.3 26,74 L26,34 C26,30.7 28.7,28 32,28 Z" />
+    <!-- Keep emerald accent corner swipe mark -->
+    <path
+        android:fillColor="#22C57E"
+        android:pathData="M45,58 L51,64 L64,47 L60,44 L51,56 L48,53 Z" />
+    <!-- Bin coral accent indicator -->
+    <path
+        android:fillColor="#FF5A5F"
+        android:pathData="M34,37 L42,37 L42,41 L34,41 Z" />
+</vector>
