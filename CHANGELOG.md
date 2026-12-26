@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — Offline search and smart collections (2026-12-26, third continuation)
+
+### Added
+- **Offline natural-language search:** deterministic parser and engine for queries such as `blurry photos over 5 mb last month`, `videos longer than 1 min before dec 2024`, `screenshots payment receipt in 2025`, `folder:Camera`, `camera:pixel`, `duplicates unsorted`, `on this day`, `largest first`, and quoted phrases. Filter chips show how the query was read. Search covers file names, folders, MIME type, quality checks, screenshot categories, stored screenshot facts (merchant, links, reference codes, amounts, dates), similar clusters, verified duplicate groups and decisions. Raw OCR text is never searched.
+- **Search sheet:** Home search icon opens a sheet with a query field, example queries, result count and size, results grid (first 60; tap for details), "Review in swipe deck" (all results, no automatic decisions) and "Save collection".
+- **Saved smart collections:** save the current search with an optional name (auto name if blank), see live match counts, open a collection to re-run it (relative dates re-evaluate on open), delete it. Stored locally in SQLite `smart_collections` (schema v6); max 25; duplicate queries rejected; not in backup v2 yet.
+- **EXIF camera search on demand:** `camera:` queries read EXIF camera names only for items that already match the other filters; names are cached in memory per library load.
+- Tests: `GallerySearchTest` (8), 3 new ViewModel tests (search + collections, camera EXIF reads, search results deck). Total 15 suites, 102 tests, 0 failures. JVM synthetic fixture updated? No — fixture unchanged (4,000 items).
+
+### Changed
+- SQLite schema v6 adds `smart_collections` (additive, non-destructive migration).
+- New `MissionType.SEARCH_RESULTS` lets the swipe deck open a fixed search result set; deck undo/back behavior unchanged.
+- Home header has a Search icon; Search sheet joins the input gate and Back handling.
+
+### Known gaps
+- No device/emulator tests; the Search sheet has never been viewed; camera search timing on large libraries is unmeasured.
+- Smart collections are not in backups yet.
+- Preference learning, video keyframes/trim, pixel-redaction inspector, time machine, radar, wrapped and accessibility pass are still planned.
+
 ## Unreleased — Verified duplicates, Screenshot inbox, Best Shot, Simulator (2026-12-26, second continuation)
 
 ### Added

@@ -15,6 +15,15 @@ Classified by impact. "Device" = cannot be verified without hardware.
 9. **Weekly ring accessibility** (8 sp text, no progressbar semantics) unchanged. No reduced-motion support; fixed-tile large-font clipping unaddressed; landscape/tablet layouts unverified.
 10. **Localization.** UI text is hardcoded English; voice parser English-only; numeric date interpretation uses locale country (US/CA month-first, else day-first) which can still misread ambiguous dates.
 
+## Open — search and smart collections (new)
+
+10a. **Search covers metadata and stored facts only.** Text terms match file names, folders, paths, MIME type, screenshot category names and stored screenshot facts (merchant, links, reference codes, amounts, dates). Raw OCR text is never stored or searched. With the screenshot index off, unindexed screenshots cannot be found by merchant, amount, reference code or link.
+10b. **Camera search timing is unmeasured on device.** The first `camera:` query reads EXIF for every non-video item that matches the other filters (one cache entry per item per library load, including items without a camera name). On a large library this can take time; results show when the scan finishes ("Reading camera names from photo details…"). The cache is in memory only and clears on refresh.
+10c. **Smart collections are not in backups yet.** Backup stays v2 (decisions, settings, protected items/folders, screenshot-index flag). Collections live only in local SQLite until a backup v3 is agreed with the owner.
+10d. **Camera collection counts can read 0 until opened.** Counts recompute on library refresh, search open, save and delete. A camera-based collection opened for the first time triggers the EXIF scan, then counts become accurate. Counts also become stale after swipes until the sheet is reopened.
+10e. **Search parser limits.** Supported: relative periods and last N units, today/yesterday, on this day, years, months, ISO dates, before/after/since; photo/video/screenshot; over/under size and duration (kb/mb/gb; s/sec/min/hr); folder:/album:/bucket:, camera:, otp/receipt/meme/notes; blurry/dark, duplicates, similar, heavy/space hogs, unsorted/kept/favorites/binned; quoted phrases; newest/oldest/largest first. Not supported: "between X and Y", `sort:` tokens, multiple camera or kind values, more than one time unit in a phrase. Bare "may" is treated as text; use "may 2025" or "in may" for the month.
+10f. **Search result grid shows at most 60 items.** The sheet says so and "Review in swipe deck" opens all results. The sheet UI, keyboard, and back handling were never viewed on a device.
+
 ## Open — low / UX
 
 11. Empty filtered deck state needs UX verification.
@@ -26,7 +35,7 @@ Classified by impact. "Device" = cannot be verified without hardware.
 
 ## Planned (not built) — see IMPLEMENTATION_ROADMAP.md
 
-- Deterministic natural-language search + metadata/facts search, smart rule-based collections, preference learning, video keyframes/trim, pixel-redaction privacy inspector, time machine, radar, wrapped recap, Baseline Profiles/Macrobenchmark, ML fixture evaluation.
+- Preference learning, video keyframes/trim, pixel-redaction privacy inspector, time machine, radar, wrapped recap, Baseline Profiles/Macrobenchmark, ML fixture evaluation.
 
 ## Fixed in this phase
 

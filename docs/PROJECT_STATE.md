@@ -1,28 +1,24 @@
 # Sift — Project State
 
-Updated: 2026-12-26 (second continuation). Branch: `main`. Previous commit: `33e9679`. Remote: `origin` → https://github.com/sohail-bhai/SIFT.git. **Nothing was pushed.**
+Updated: 2026-12-26 (third continuation: offline search + smart collections). Branch: `main`. Previous commit: `3da8e71`. Remote: `origin` → https://github.com/sohail-bhai/SIFT.git. **Nothing was pushed.**
 
 ## Release group / phase
 
-- Release group: **A — Trustworthy Foundation** (done) → **B — Signature Product** (most items done in this phase) → **C/D/E** remain planned.
-- Completed in this phase (all 10 tasks from the previous `NEXT_TASK.md`, except device-only benchmark measurement):
-  1. Byte-identical duplicate engine (size → head/tail probe → full SHA-256), digest cache, "Verified identical copies" plan category, planner keeper + protection, fresh-digest revalidation before review, incremental analysis wiring.
-  2. Backup format v2 with protected IDs + protected folders + screenshot-index flag; v1 files still decode.
-  3. `FLAG_SECURE` applied in `MainActivity.onCreate` before the first frame (startup mirror) + deck actions frozen while an album save is running.
-  4. Weekly stats compensation tests (swipe, undo, restore, reset, committed trash; fake store mirrors SQLite log rules).
-  5. Analysis cache hygiene: prune orphan insight/digest/facts rows when access is FULL; `analysisVersion` on insights + DB column (old rows re-analyzed once); clipping ratios added (analysis version 2).
-  6. Screenshot Intelligence inbox: pure extractor (dates with locale formats, expiry/upcoming dates, amounts/currency, merchant, URLs, PNR/UTR/order/tracking refs; OTP digits never stored — boolean flag only), compact facts codec, sections (likely expired, upcoming, financial records, study material, needs review), opt-in local index setting, clearable index, inbox sheet with copy facts / protect / calendar intent / link-open confirm.
-  7. Cleanup Simulator (5 hypothetical plans via the real planner, per-option comparisons) + saved plans (SQLite, revalidated on load, load/delete in Autopilot sheet).
-  8. Best Shot engine: sharpness, exposure, highlight/shadow clipping, resolution, original-vs-chat-copy score with reasons, multiple suggestions, manual override via existing compare keep toggles; shown in Similar compare.
-  9. Synthetic 4,000-item fixture test (JVM correctness/anti-quadratic sanity; NOT a device benchmark — real benchmark still blocked).
-  10. Docs/CI polish: Play listing draft, Data Safety draft, release checklist, attribution, README/PRIVACY/CHANGELOG and all state docs updated.
+- Release group: **A — Trustworthy Foundation** (done) → **B — Signature Product** (done on JVM) → **C — Intelligent Gallery** (search + smart collections done; preference learning, video intelligence, privacy inspector still planned) → **D/E** remain planned.
+- Completed in this phase (task 1 of the previous `NEXT_TASK.md`):
+  1. **Deterministic offline natural-language search:** pure `SearchQueryParser` + `GallerySearchEngine` in `domain/GallerySearch.kt`; supports relative/absolute dates (including `on this day`, `last N`, `before/after/since`), kind, size, duration, folder, `camera:`, screenshot categories, quality (blurry/dark, exact duplicates, similar, heavy/space hogs), decisions (unsorted/kept/favorites/binned), quoted phrases, sort (newest/oldest/largest first). Index uses MediaItem, MediaInsight, ScreenshotFacts, similar clusters, exact digest groups, decisions and an optional camera map; never raw OCR text.
+  2. **Search UI + review:** `SearchSheet` (query field, example chips, parsed filter chips, result count/size, grid of first 60 results, optional collection name, Review in swipe deck, Save collection, smart collections list with counts + delete), Home search icon, MainActivity wiring, Back handling, input gate. `MissionType.SEARCH_RESULTS` opens the full result set in the swipe deck without automatic decisions.
+  3. **Saved smart collections:** SQLite schema v6 `smart_collections` (name, query, created time); max 25; duplicate query rejected; auto name when blank; relative dates re-evaluate on open; counts on library refresh/search open/save/delete; delete.
+  4. **On-demand EXIF camera search:** `camera:` queries read camera names only for items matching all other filters, cache per library load (including missing names), clear on refresh, show a checking message while running; stale results are discarded if the query changes.
+  5. **Tests:** `GallerySearchTest` (8) and 3 new ViewModel tests (search + collections, camera EXIF reads, search deck). Total 15 suites, 102 tests.
+  6. **Docs:** updated PROJECT_STATE, NEXT_TASK, TEST_RESULTS, FEATURE_REGISTRY, IMPLEMENTATION_ROADMAP, ARCHITECTURE, KNOWN_ISSUES, DECISION_LOG (D24–D30), PERFORMANCE_BASELINE, README, PRIVACY, CHANGELOG.
 
 ## Verified build status (final run — see docs/TEST_RESULTS.md)
 
 | Check | Result |
 |---|---|
 | `:app:compileDebugKotlin` | Passed |
-| `:app:testDebugUnitTest` | Passed — 14 suites, 91 tests, 0 failures, 0 skipped |
+| `:app:testDebugUnitTest` | Passed — 15 suites, 102 tests, 0 failures, 0 skipped |
 | `:app:lintDebug` | Passed — 0 errors, 22 warnings (dependency version notices only), 1 hint |
 | `:app:assembleDebug` | Passed (4 ABI splits) |
 | `:app:assembleDebugAndroidTest` | Passed (compile only) |
@@ -30,52 +26,50 @@ Updated: 2026-12-26 (second continuation). Branch: `main`. Previous commit: `33e
 
 ## Active work
 
-- None mid-edit. Next work is listed in `NEXT_TASK.md` (Release C/D items).
+- None mid-edit. Next work is listed in `NEXT_TASK.md`.
 
 ## Remaining work (not built yet — see IMPLEMENTATION_ROADMAP.md)
 
-- Release C: deterministic natural-language search + metadata/OCR-fact search, smart rule-based collections, optional preference learning, video keyframe/trim intelligence, pixel-redaction privacy inspector, share-flow text/QR detection.
-- Release D: Gallery Time Machine snapshots, SIFT Radar notifications/forecast, Gallery Wrapped image export, design/motion/reduced-motion pass, accessibility (TalkBack labels, ring semantics, large fonts, landscape), Baseline Profiles + Macrobenchmark on a device.
+- Release C: preference learning (off by default, viewable/resettable), video intelligence (metadata classifier + keyframes/trim on device), privacy inspector (risk view + optional pixel redaction export), optional backup v3 for smart collections, semantic layer only if a validated offline model exists.
+- Release D: Gallery Time Machine, SIFT Radar, Gallery Wrapped, design/motion/reduced-motion pass, accessibility, Baseline Profiles + Macrobenchmark on a device.
 - Release E: device validation matrix, synthetic OCR/duplicate evaluation sets, signed release with owner keystore, Play submission.
 
 ## Changed / new files (this phase)
 
 New main sources:
-- `domain/ExactDuplicateFinder.kt`, `domain/BestShotEngine.kt`, `domain/ScreenshotExtractor.kt`, `domain/CleanupSimulator.kt`
-- `data/local/PrivacyShieldStore.kt`, `ui/screens/ScreenshotInboxSheet.kt`
+- `domain/GallerySearch.kt` (`SearchQuery`, `SearchQueryParser`, `GallerySearchEngine`, `SmartCollection`, `SearchMediaKind`, `SearchSort`)
+- `ui/screens/SearchSheet.kt`
 
 New tests:
-- `domain/ExactDuplicateFinderTest.kt` (8), `domain/ScreenshotExtractorTest.kt` (7), `domain/BestShotEngineTest.kt` (4), `domain/CleanupSimulatorTest.kt` (3), `domain/PerformanceFixtureTest.kt` (1)
+- `domain/GallerySearchTest.kt` (8)
 
 Modified main sources:
-- `data/model/MediaInsight.kt` (clipping ratios, analysis version), `data/model/UserSettings.kt` (`screenshotIndexEnabled`)
-- `data/analysis/ImageQualityAnalyzer.kt` (clipping ratios), `data/analysis/MediaAnalysisCoordinator.kt` (digests, facts, version, batching)
-- `data/local/TriageRepository.kt` (schema v5: digest/facts/saved-plan tables, new insight columns, pruning, saved plans)
-- `data/local/SettingsStore.kt` (screenshot-index setting), `data/media/MediaContracts.kt` (digest read, analyzer params), `data/media/MediaStoreRepository.kt` (`readExactDigest`)
-- `domain/CleanupPlanner.kt` (`VERIFIED_IDENTICAL`, keeper selection, digest revalidation), `domain/BackupCodec.kt` (v2)
-- `SiftApplication.kt` (privacy-shield mirror, analyzer settings), `MainActivity.kt` (onCreate `FLAG_SECURE`, new sheets/callbacks)
-- `ui/viewmodel/SiftViewModel.kt` (digests/facts/inbox/simulator/saved plans, backup v2, deck lock, pruning)
-- `ui/screens/AutopilotSheet.kt`, `ui/screens/HomeHubScreen.kt`, `ui/screens/SettingsSheet.kt`, `ui/screens/SimilarCompareScreen.kt`
-- `ui/components` unchanged
+- `data/model/CleanupMission.kt` (`MissionType.SEARCH_RESULTS`)
+- `data/analysis/MissionClassifier.kt` (filter branch for `SEARCH_RESULTS`)
+- `data/local/TriageRepository.kt` (DB v6, `smart_collections` table + store methods with defaults)
+- `ui/viewmodel/SiftViewModel.kt` (search state, `runSearch`, smart collections, camera EXIF cache, search deck, `MissionType.SEARCH_RESULTS` branch)
+- `MainActivity.kt` (Search sheet, Back handler, input gate, Home callback)
+- `ui/screens/HomeHubScreen.kt` (Search icon + `onOpenSearch`)
 
-Modified tests: `FollowUpsLogicTest.kt` (backup v2 + v1), `SiftViewModelTest.kt` (accurate log-mirroring fake store + 6 new tests: weekly stats, album-save lock, verified-identical revalidation, backup v2, inbox, saved plans).
+Modified tests:
+- `ui/viewmodel/SiftViewModelTest.kt` (3 new tests; fake store smart collections; fake gallery camera map + EXIF read counter)
 
-New docs: `docs/PLAY_LISTING_DRAFT.md`, `docs/DATA_SAFETY_DRAFT.md`, `docs/RELEASE_CHECKLIST.md`, `docs/ATTRIBUTION.md`.
+Modified docs: `README.md`, `PRIVACY.md`, `CHANGELOG.md`, `docs/PROJECT_STATE.md`, `docs/NEXT_TASK.md`, `docs/TEST_RESULTS.md`, `docs/FEATURE_REGISTRY.md`, `docs/IMPLEMENTATION_ROADMAP.md`, `docs/ARCHITECTURE.md`, `docs/KNOWN_ISSUES.md`, `docs/DECISION_LOG.md`, `docs/PERFORMANCE_BASELINE.md`.
 
 ## Known failures / blockers
 
-- No device or emulator: all runtime behavior (UI sheets, inbox, OCR, MediaStore trash, share, lock first frame, voice, sensors, widget, album save, digest reads on real files) unverified at runtime. All new UI has never been viewed.
+- No device or emulator: Search sheet UI/IME/back, camera EXIF scan timing, and all earlier runtime behavior are unverified on hardware. New UI has never been viewed.
 - No signing keystore: release APKs unsigned.
 - SDK 37 / Kotlin 2.5 unavailable: newest AndroidX versions cannot be adopted.
 - No push to GitHub without owner authorization.
+- Smart collections are not in backup v2 yet.
 - Face ML, semantic embeddings, video frames: intentionally not built (no validated offline model/license; no fake ML).
 
 ## Key decisions in this phase
 
-- Verified identical copies require full SHA-256; probe only filters candidates. Size cap 256 MB per item.
-- Exact duplicate keeper: decided KEPT/FAVORITE copy first, else oldest copy; keeper is never a candidate.
-- Similar-cluster keeper is never a SIMILAR_COPY candidate, but independent single-item rules may still evaluate it.
-- Digest is re-read at review start; changed bytes drop the candidate from the deck.
-- Screenshot index is opt-in, stores derived facts only (never raw OCR text or OTP digits), clearable.
-- Saved plans store request + candidate IDs and are rebuilt/revalidated on load.
-- Deck decision actions are ignored while an album save is in progress.
+- Search is deterministic and local only; no embeddings, no raw OCR text search (facts only).
+- Relative dates use fixed calendar rules (`last month` = previous calendar month; `last week` = previous Monday..Sunday; documented in DECISION_LOG D25).
+- `over`/`under` are strict comparisons (D26).
+- Camera names are read from EXIF on demand for pre-filtered candidates, cached per library load (D27).
+- Smart collections store raw query text in SQLite, max 25, duplicate rejected, counts recomputed (D28); not in backup v2 (D30).
+- Search results open in the swipe deck as `MissionType.SEARCH_RESULTS`; existing decisions stay changeable; no automatic binning (D29).

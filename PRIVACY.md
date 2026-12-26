@@ -19,6 +19,7 @@ Sift is designed to work without internet access.
 | Exact-content digests (size, modified time, SHA-256, head/tail probe) | SQLite `exact_digests` | Prove byte-identical copies without re-reading files; only files sharing a size with another item, max 256 MB | Clearing app data; orphan rows are pruned automatically |
 | Screenshot facts (dates, expiry, amounts, merchant, links, reference codes, OTP-present flag) | SQLite `screenshot_facts` | Optional Screenshot inbox | Off by default; Screenshot inbox → Clear screenshot index; clearing app data |
 | Saved Autopilot plans (name, request, candidate IDs, bytes, time) | SQLite `saved_cleanup_plans` | Resume a review plan later | Delete each plan; clearing app data |
+| Saved smart collections (name, query text, created time) | SQLite `smart_collections` | Re-run saved searches later | Delete each collection in the Search sheet; clearing app data |
 | Privacy shield startup flag | SharedPreferences `sift_privacy_shield` | Apply screenshot blocking before the first frame | Updated from settings; clearing app data |
 | Protected media IDs and protected folders | SQLite `protected_media`, DataStore `protected_folders` | Keep protected media out of cleanup plans | Unprotect item/folder; clearing app data |
 | Settings (theme, swipe feel, lock options, album covers, weekly goal, etc.) | DataStore `sift_settings` | Remember preferences | Clearing app data |

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -80,7 +81,8 @@ fun HomeHubScreen(
     onGrantMoreAccess: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenAutopilot: () -> Unit = {},
-    onOpenScreenshotInbox: () -> Unit = {}
+    onOpenScreenshotInbox: () -> Unit = {},
+    onOpenSearch: () -> Unit = {}
 ) {
     val quickSprint = state.missions.firstOrNull { it.type == MissionType.QUICK_SPRINT }
     val allUnsorted = state.missions.firstOrNull { it.type == MissionType.ALL_UNSORTED }
@@ -152,6 +154,13 @@ fun HomeHubScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                         }
 
+                        IconButton(onClick = onOpenSearch) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search gallery",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         IconButton(onClick = onRefresh) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,

@@ -15,6 +15,7 @@ Sift is a private, offline Android gallery manager. It finds clutter, groups sim
 - **Verified identical copies:** a byte-identical copy is proven by full SHA-256 (size filter → head/tail probe → full hash, cached, 256 MB cap). One copy always stays; the digest is checked again before review.
 - **Cleanup simulator & saved plans:** compare five hypothetical plans (Lowest risk, Balanced 1 GB, Keep Camera, Thorough 1 GB, All safe items), save a plan, and load it later with full revalidation.
 - **Protection:** pin any item from its details sheet or protect whole folders; payment receipts, notes/documents and not-yet-analyzed media are kept out of automatic plans. Plans are re-checked against protection and decisions before review.
+- **Offline search & smart collections:** search with plain words like `blurry photos over 5 mb last month`, `videos longer than 1 min before dec 2024`, `screenshots payment receipt in 2025`, `folder:Camera`, `camera:pixel`, `duplicates`, `on this day`. Search covers file names, folders, sizes, dates, quality checks, screenshot categories, stored screenshot facts (merchant, amounts, reference codes, links) — never raw OCR text. Save any search as a smart collection; relative dates update when you open it, and results can open in the swipe deck.
 - **Screenshot inbox (optional, off by default):** local facts from screenshots — dates, expiry/upcoming dates, amounts, merchant, links, PNR/UTR/order/tracking codes — grouped into sections. Raw OCR text and OTP digits are never stored. Clear the index at any time.
 - Local analysis: 64-bit difference hash, sharpness, brightness, highlight/shadow clipping, best-shot ranking with reasons, bundled offline ML Kit OCR on screenshots (Temporary OTP, Payment receipt, Meme/quote, Notes/document). Old cache rows are re-analyzed when the analysis version changes.
 - Backup format v2 includes decisions, settings, protected folders, protected item IDs and the screenshot-index flag; v1 files still import.
@@ -68,7 +69,7 @@ CI: `.github/workflows/android.yml` runs unit tests, lint, debug build and an of
 
 - No device/emulator tests have been run yet; all MediaStore, lock screen, share, OCR, voice, widget, sensor and new sheet behavior needs hardware verification.
 - Similar copies are based on perceptual hashes; byte-identical copies are proven separately by full SHA-256 (files over 256 MB are skipped by the digest policy).
-- No semantic search, rule-based collections, preference learning, face-based best-shot, video frame analysis, pixel redaction, time machine, radar or wrapped recap yet.
+- Search is deterministic (rules over metadata and screenshot facts); there is no semantic (embedding) search. Camera search (`camera:pixel`) reads EXIF on demand and can take time on large libraries. Smart collections are local and not in backups yet. Preference learning, face-based best-shot, video frame analysis, pixel redaction, time machine, radar and wrapped recap are not built yet.
 - Best Shot uses measured quality signals only; it does not detect faces or judge people.
 - Target SDK 36; newest AndroidX versions need SDK 37 / Kotlin 2.5 and are not adopted.
 

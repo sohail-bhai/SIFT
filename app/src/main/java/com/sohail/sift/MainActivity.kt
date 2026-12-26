@@ -96,6 +96,7 @@ import com.sohail.sift.ui.screens.BinReviewScreen
 import com.sohail.sift.ui.screens.HomeHubScreen
 import com.sohail.sift.ui.screens.PermissionOnboardingScreen
 import com.sohail.sift.ui.screens.ScreenshotInboxSheet
+import com.sohail.sift.ui.screens.SearchSheet
 import com.sohail.sift.ui.screens.SettingsSheet
 import com.sohail.sift.ui.screens.SimilarCompareScreen
 import com.sohail.sift.ui.screens.SwipeDeckScreen
@@ -368,6 +369,9 @@ fun SiftAppRoot(
             viewModel.closeFocusedStudio()
         }
     }
+    BackHandler(enabled = !isLocked && state.isSearchOpen) {
+        viewModel.setSearchOpen(false)
+    }
 
     val deviceSecure = keyguardManager?.isDeviceSecure == true
     val inputEnabled = !isLocked &&
@@ -377,6 +381,7 @@ fun SiftAppRoot(
         !state.isSettingsOpen &&
         !state.isAutopilotOpen &&
         !state.isScreenshotInboxOpen &&
+        !state.isSearchOpen &&
         !state.isSavingToAlbum &&
         !state.isSimilarCompareOpen
 
@@ -509,7 +514,8 @@ fun SiftAppRoot(
                                     permissionLauncher.launch(PermissionManager.requiredMediaPermissions())
                                 },
                                 onOpenAutopilot = { viewModel.setAutopilotOpen(true) },
-                                onOpenScreenshotInbox = { viewModel.setScreenshotInboxOpen(true) }
+                                onOpenScreenshotInbox = { viewModel.setScreenshotInboxOpen(true) },
+                                onOpenSearch = { viewModel.setSearchOpen(true) }
                             )
                         }
                         "bin" -> {
@@ -673,6 +679,21 @@ fun SiftAppRoot(
                     state.allMedia.firstOrNull { it.uriString == uri }?.let(viewModel::openDetailsFor)
                 },
                 onDismiss = { viewModel.setScreenshotInboxOpen(false) }
+            )
+        }
+
+        if (state.isSearchOpen) {
+            SearchSheet(
+                state = state,
+                onQueryChange = viewModel::updateSearchQuery,
+                onSaveCollection = viewModel::saveCurrentSearchAsCollection,
+                onOpenCollection = viewModel::openSmartCollection,
+                onDeleteCollection = viewModel::deleteSmartCollection,
+                onOpenInDeck = viewModel::openSearchResultsInDeck,
+                onInspectItem = { uri ->
+                    state.allMedia.firstOrNull { it.uriString == uri }?.let(viewModel::openDetailsFor)
+                },
+                onDismiss = { viewModel.setSearchOpen(false) }
             )
         }
 

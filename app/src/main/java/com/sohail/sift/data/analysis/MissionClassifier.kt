@@ -485,7 +485,7 @@ object MissionClassifier {
                 .filter { isForgottenOld(it, nowMs) }
                 .shuffled()
             MissionType.MAYBE_LATER -> emptyList()
-            MissionType.ALL_UNSORTED, MissionType.AUTOPILOT_PLAN -> unsorted
+            MissionType.ALL_UNSORTED, MissionType.AUTOPILOT_PLAN, MissionType.SEARCH_RESULTS -> unsorted
             MissionType.MONTH_BUCKET -> {
                 val dayCache = HashMap<Long, String>()
                 unsorted.filter { monthKeyCached(it.dateTakenMs, zoneId, dayCache) == mission.qualifier }

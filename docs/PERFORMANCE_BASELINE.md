@@ -6,7 +6,7 @@
 
 | Metric | Value | Context |
 |---|---|---|
-| Unit tests | 14 suites, 91 tests, 0 failures | JVM, includes a 4,000-item synthetic fixture |
+| Unit tests | 15 suites, 102 tests, 0 failures | JVM, includes a 4,000-item synthetic fixture |
 | Synthetic fixture run | Passed inside `PerformanceFixtureTest` | Correctness/anti-quadratic sanity, not a timing target |
 | Lint | 0 errors, 22 warnings, 1 hint | Dependency version notices only |
 | Full check command (warm, background) | ~1 m 32 s wall time for lint + assemble tasks in one run | Gradle 9.4.1, JDK 25 |
@@ -22,7 +22,8 @@ APK sizes (from the previous phase, not re-measured): debug arm64-v8a 39 MB; uns
 - **Exact digest pass:** only items whose size matches another gallery item and are ≤ 256 MB are considered. Per candidate: head/tail probe (8 KB read) then full SHA-256 only when the probe matches another candidate. Digests and probes are cached by `(size, dateModifiedSec)`; cached rows skip all reads. Batched writes every 32 digests. Large videos above the cap are skipped.
 - **Screenshot facts pass (opt-in):** runs OCR again only for screenshots without stored facts when the index is enabled; facts are tiny text rows; stored in batches with insights.
 - **Cache hygiene:** when access is FULL, orphan rows in `media_insights`, `exact_digests`, `screenshot_facts` are deleted in chunks of 500 from the read IDs (avoids SQLite bind limits). Partial access never prunes.
-- **UI:** `LazyColumn`/`LazyRow`, Coil thumbnails; new Autopilot simulator/saved-plan sections and Screenshot inbox are simple scroll columns; no paging.
+- **Offline search:** each query is one linear pass over the active in-memory items (hash-set lookups for similar/duplicate membership, date/size/kind checks, text haystack built only when text terms exist), then a sort. Smart collection counts repeat that per collection on library refresh, search open, save and delete (max 25 collections). Camera queries run one extra pre-filter pass, then read EXIF once per matching non-video item (cached per library load). Camera EXIF scan timing on a large library is unmeasured.
+- **UI:** `LazyColumn`/`LazyRow`, Coil thumbnails; Autopilot simulator/saved-plan sections, Screenshot inbox and Search sheet are simple scroll columns; search grid shows at most 60 tiles; no paging.
 - **Known bounded concerns:** derived snapshot now also runs the simulator (5 plans); 4,000-item JVM fixture passes, but large-library timing on a phone is unmeasured. No Baseline Profile. No WorkManager deferral for analysis.
 
 ## Targets for the first real benchmark pass (aspirational, not achieved)

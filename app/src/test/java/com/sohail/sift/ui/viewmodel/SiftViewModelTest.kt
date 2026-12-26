@@ -26,6 +26,7 @@ import com.sohail.sift.domain.ExactDigest
 import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.domain.ScreenshotFacts
 import com.sohail.sift.domain.ScreenshotInboxSection
+import com.sohail.sift.domain.SmartCollection
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1116,6 +1117,180 @@ class SiftViewModelTest {
         assertTrue(viewModel.uiState.value.savedPlans.isEmpty())
     }
 
+    @Test
+    fun `offline search finds items saves smart collection and opens it later`() = runTest {
+        val now = utcNoon("2026-12-26")
+        val party = media(1L, "party.jpg", "Camera", 8_000_000L, dateTakenMs = utcNoon("2026-12-10"))
+        val sunset = media(2L, "sunset.jpg", "Camera", 1_000_000L, dateTakenMs = utcNoon("2026-12-01"))
+        val trip = media(3L, "trip.jpg", "Camera", 2_000_000L, dateTakenMs = utcNoon("2026-11-15"))
+        val otp = media(4L, "Screenshot_OTP.png", "Screenshots", 1_000_000L, dateTakenMs = utcNoon("2026-12-20"))
+        val store = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = FakeGalleryDataSource(mutableListOf(party, sunset, trip, otp)),
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(
+                mapOf(
+                    1L to MediaInsight(1L, 100L, 5L, 2.0, 120.0, isAnalyzed = true),
+                    2L to MediaInsight(2L, 100L, 6L, 150.0, 120.0, isAnalyzed = true),
+                    3L to MediaInsight(3L, 100L, 7L, 150.0, 120.0, isAnalyzed = true),
+                    4L to MediaInsight(4L, 100L, 8L, 150.0, 120.0, isAnalyzed = true, screenshotCategory = ScreenshotCategory.OTP_CODE)
+                )
+            ),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+
+        viewModel.setSearchOpen(true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isSearchOpen)
+
+        viewModel.updateSearchQuery("blurry photos over 5 mb")
+        advanceUntilIdle()
+        val filtered = viewModel.uiState.value
+        assertEquals(listOf(1L), filtered.searchResults.map { it.id })
+        assertTrue(filtered.searchChips.containsAll(listOf("Photos", "Blurry or dark", "Over 5 MB")))
+
+        viewModel.saveCurrentSearchAsCollection("Blurry big")
+        advanceUntilIdle()
+        val savedState = viewModel.uiState.value
+        assertEquals(1, savedState.smartCollections.size)
+        val saved = savedState.smartCollections.first()
+        assertEquals("Blurry big", saved.name)
+        assertEquals("blurry photos over 5 mb", saved.query)
+        assertEquals(1, savedState.smartCollectionCounts[saved.id])
+
+        // The same query cannot be saved twice.
+        viewModel.saveCurrentSearchAsCollection("Again")
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.smartCollections.size)
+
+        // Empty queries and empty filter sets cannot be saved.
+        viewModel.updateSearchQuery("   ")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.searchResults.isEmpty())
+        viewModel.saveCurrentSearchAsCollection("Empty")
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.smartCollections.size)
+
+        // Relative date query: "last month" in Dec 2026 is Nov 2026.
+        viewModel.updateSearchQuery("last month")
+        advanceUntilIdle()
+        assertEquals(listOf(3L), viewModel.uiState.value.searchResults.map { it.id })
+
+        // Opening a saved collection restores its query and results.
+        viewModel.setSearchOpen(false)
+        viewModel.openSmartCollection(saved)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isSearchOpen)
+        assertEquals(saved.query, viewModel.uiState.value.searchQueryText)
+        assertEquals(listOf(1L), viewModel.uiState.value.searchResults.map { it.id })
+
+        viewModel.deleteSmartCollection(saved.id)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.smartCollections.isEmpty())
+        assertTrue(viewModel.uiState.value.smartCollectionCounts.isEmpty())
+    }
+
+    @Test
+    fun `camera search reads EXIF camera names only for matching candidates`() = runTest {
+        val now = utcNoon("2026-12-26")
+        val pixel = media(11L, "IMG_1001.jpg", "Camera", 2_000_000L, dateTakenMs = now)
+        val samsung = media(12L, "IMG_1002.jpg", "Camera", 2_000_000L, dateTakenMs = now - 3_600_000L)
+        val shot = media(13L, "Screenshot_1.png", "Screenshots", 500_000L, dateTakenMs = now)
+        val gallery = FakeGalleryDataSource(mutableListOf(pixel, samsung, shot))
+        gallery.cameraByMediaId[11L] = "Google Pixel 8"
+        gallery.cameraByMediaId[12L] = "Samsung SM-S918B"
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = FakeTriageStore(),
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.setSearchOpen(true)
+        advanceUntilIdle()
+
+        viewModel.updateSearchQuery("camera:pixel")
+        advanceUntilIdle()
+        assertEquals(listOf(11L), viewModel.uiState.value.searchResults.map { it.id })
+        // EXIF is read once per candidate (11, 12, 13); a cached item is never read twice.
+        assertEquals(3, gallery.exifReadCount)
+        assertFalse(viewModel.uiState.value.searchIsCheckingCamera)
+
+        viewModel.updateSearchQuery("camera:samsung")
+        advanceUntilIdle()
+        assertEquals(listOf(12L), viewModel.uiState.value.searchResults.map { it.id })
+        assertEquals(3, gallery.exifReadCount)
+
+        viewModel.updateSearchQuery("camera:iphone")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.searchResults.isEmpty())
+        assertEquals(3, gallery.exifReadCount)
+    }
+
+    @Test
+    fun `search results open in swipe deck without automatic decisions`() = runTest {
+        val now = utcNoon("2026-12-26")
+        val first = media(21L, "first.jpg", "Camera", 2_000_000L, dateTakenMs = now)
+        val second = media(22L, "second.jpg", "Camera", 3_000_000L, dateTakenMs = now - 86_400_000L)
+        val clip = media(23L, "clip.mp4", "Camera", 50_000_000L, dateTakenMs = now - 1000L).copy(
+            mimeType = "video/mp4",
+            isVideo = true,
+            durationMs = 30_000L
+        )
+        val store = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = FakeGalleryDataSource(mutableListOf(first, second, clip)),
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.setSearchOpen(true)
+        advanceUntilIdle()
+        viewModel.updateSearchQuery("photos")
+        advanceUntilIdle()
+        val expectedIds = viewModel.uiState.value.searchResults.map { it.id }
+        assertEquals(listOf(21L, 22L), expectedIds)
+
+        viewModel.openSearchResultsInDeck()
+        advanceUntilIdle()
+        val opened = viewModel.uiState.value
+        assertFalse(opened.isSearchOpen)
+        assertTrue(opened.isSwipeDeckOpen)
+        assertEquals(MissionType.SEARCH_RESULTS, opened.activeMission?.type)
+        assertEquals(expectedIds, opened.sessionEngine.deck.map { it.id })
+        assertTrue(store.decisions.isEmpty())
+
+        viewModel.swipeCurrent(TriageDecision.KEPT)
+        advanceUntilIdle()
+        assertEquals(TriageDecision.KEPT, store.decisions[21L])
+        // Video was not part of the photo search and cannot enter the search review deck.
+        assertTrue(viewModel.uiState.value.sessionEngine.deck.none { it.id == 23L })
+
+        viewModel.closeFocusedStudio()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isSwipeDeckOpen)
+    }
+
+    private fun utcNoon(date: String): Long =
+        java.time.LocalDate.parse(date).atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli() + 43_200_000L
+
     private fun media(
         id: Long,
         name: String,
@@ -1147,10 +1322,23 @@ class SiftViewModelTest {
         var deleteReturnsZero = false
         var saveGate: CompletableDeferred<Unit>? = null
         val exactShaById = mutableMapOf<Long, String>()
+        val cameraByMediaId = mutableMapOf<Long, String>()
+        var exifReadCount = 0
         override suspend fun readExactDigest(item: MediaItem): String? = exactShaById[item.id]
         override suspend fun loadGalleryMedia(): List<MediaItem> = items.toList()
         override suspend fun loadPhoneTrashMedia(): List<MediaItem> = emptyList()
-        override suspend fun readExifDetails(item: MediaItem): MediaExifDetails? = null
+        override suspend fun readExifDetails(item: MediaItem): MediaExifDetails? {
+            exifReadCount++
+            val camera = cameraByMediaId[item.id] ?: return null
+            return MediaExifDetails(
+                cameraModel = camera,
+                aperture = null,
+                shutterSpeed = null,
+                iso = null,
+                focalLength = null,
+                hasLocationTag = false
+            )
+        }
         override suspend fun deleteOwnedMedia(uriStrings: List<String>): Int {
             if (deleteReturnsZero) return 0
             deletedUris.addAll(uriStrings)
@@ -1191,8 +1379,10 @@ class SiftViewModelTest {
         val facts = mutableMapOf<Long, ScreenshotFacts>()
         private val sizes = mutableMapOf<Long, Long>()
         private val log = mutableListOf<DecisionLogEntry>()
-        private val savedPlans = mutableListOf<SavedCleanupPlan>()
+        private         val savedPlans = mutableListOf<SavedCleanupPlan>()
         private var nextPlanId = 1L
+        private val smartCollections = mutableListOf<SmartCollection>()
+        private var nextCollectionId = 1L
         private val insights = mutableMapOf<Long, MediaInsight>()
 
         override suspend fun getAllDecisions(): Map<Long, TriageDecision> = decisions.toMap()
@@ -1289,6 +1479,21 @@ class SiftViewModelTest {
 
         override suspend fun deletePlan(planId: Long) {
             savedPlans.removeAll { it.id == planId }
+        }
+
+        override suspend fun getSmartCollections(): List<SmartCollection> =
+            smartCollections.sortedWith(
+                compareByDescending<SmartCollection> { it.createdAtMs }.thenByDescending { it.id }
+            )
+
+        override suspend fun saveSmartCollection(name: String, query: String, timestampMs: Long): SmartCollection? {
+            val saved = SmartCollection(nextCollectionId++, name, query, timestampMs)
+            smartCollections.add(saved)
+            return saved
+        }
+
+        override suspend fun deleteSmartCollection(id: Long) {
+            smartCollections.removeAll { it.id == id }
         }
 
         override suspend fun pruneInsights(validIds: Set<Long>) {

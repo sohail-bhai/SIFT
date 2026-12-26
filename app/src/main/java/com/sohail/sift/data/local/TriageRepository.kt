@@ -15,6 +15,7 @@ import com.sohail.sift.domain.ExactDigest
 import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.domain.ScreenshotFacts
 import com.sohail.sift.domain.ScreenshotFactsCodec
+import com.sohail.sift.domain.SmartCollection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -73,6 +74,11 @@ interface TriageStore {
     suspend fun savePlan(plan: SavedCleanupPlan): Long = plan.id
     suspend fun deletePlan(planId: Long) {}
 
+    /** Saved offline smart collections (name + raw query text). */
+    suspend fun getSmartCollections(): List<SmartCollection> = emptyList()
+    suspend fun saveSmartCollection(name: String, query: String, timestampMs: Long): SmartCollection? = null
+    suspend fun deleteSmartCollection(id: Long) {}
+
     /** Drops cached rows for media IDs that are no longer in the gallery. */
     suspend fun pruneInsights(validIds: Set<Long>) {}
     suspend fun pruneDigests(validIds: Set<Long>) {}
@@ -80,7 +86,7 @@ interface TriageStore {
 }
 
 private const val DB_NAME = "sift_triage.db"
-private const val DB_VERSION = 5
+private const val DB_VERSION = 6
 
 private const val TABLE_DECISIONS = "triage_decisions"
 private const val TABLE_INSIGHTS = "media_insights"
@@ -89,6 +95,7 @@ private const val TABLE_PROTECTED = "protected_media"
 private const val TABLE_DIGESTS = "exact_digests"
 private const val TABLE_SCREENSHOT_FACTS = "screenshot_facts"
 private const val TABLE_SAVED_PLANS = "saved_cleanup_plans"
+private const val TABLE_SMART_COLLECTIONS = "smart_collections"
 
 class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -124,6 +131,7 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         createDigestsTable(db)
         createScreenshotFactsTable(db)
         createSavedPlansTable(db)
+        createSmartCollectionsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -151,6 +159,9 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
             createDigestsTable(db)
             createScreenshotFactsTable(db)
             createSavedPlansTable(db)
+        }
+        if (oldVersion < 6) {
+            createSmartCollectionsTable(db)
         }
     }
 
@@ -202,6 +213,19 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
                 excluded_categories TEXT NOT NULL,
                 candidate_ids TEXT NOT NULL,
                 saved_bytes INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createSmartCollectionsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_SMART_COLLECTIONS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                query TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL
             )
             """.trimIndent()
@@ -640,6 +664,46 @@ class SqliteTriageStore(private val dbHelper: SiftDatabaseHelper) : TriageStore 
 
     override suspend fun deletePlan(planId: Long) = withContext(Dispatchers.IO) {
         dbHelper.writableDatabase.delete(TABLE_SAVED_PLANS, "id = ?", arrayOf(planId.toString()))
+        Unit
+    }
+
+    override suspend fun getSmartCollections(): List<SmartCollection> = withContext(Dispatchers.IO) {
+        val result = ArrayList<SmartCollection>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT id, name, query, created_at_ms FROM $TABLE_SMART_COLLECTIONS " +
+                "ORDER BY created_at_ms DESC, id DESC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    SmartCollection(
+                        id = cursor.getLong(0),
+                        name = cursor.getString(1).orEmpty(),
+                        query = cursor.getString(2).orEmpty(),
+                        createdAtMs = cursor.getLong(3)
+                    )
+                )
+            }
+        }
+        result
+    }
+
+    override suspend fun saveSmartCollection(
+        name: String,
+        query: String,
+        timestampMs: Long
+    ): SmartCollection? = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put("name", name)
+            put("query", query)
+            put("created_at_ms", timestampMs)
+        }
+        val id = dbHelper.writableDatabase.insert(TABLE_SMART_COLLECTIONS, null, values)
+        if (id <= 0L) null else SmartCollection(id = id, name = name, query = query, createdAtMs = timestampMs)
+    }
+
+    override suspend fun deleteSmartCollection(id: Long) = withContext(Dispatchers.IO) {
+        dbHelper.writableDatabase.delete(TABLE_SMART_COLLECTIONS, "id = ?", arrayOf(id.toString()))
         Unit
     }
 

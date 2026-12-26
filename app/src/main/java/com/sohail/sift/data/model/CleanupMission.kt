@@ -18,7 +18,8 @@ enum class MissionType {
     ALL_UNSORTED,
     MONTH_BUCKET,
     FOLDER_BUCKET,
-    AUTOPILOT_PLAN
+    AUTOPILOT_PLAN,
+    SEARCH_RESULTS
 }
 
 /**

@@ -47,12 +47,15 @@ import com.sohail.sift.domain.CleanupSimulator
 import com.sohail.sift.domain.ExactDuplicateFinder
 import com.sohail.sift.domain.ExactDigest
 import com.sohail.sift.domain.Formatters
+import com.sohail.sift.domain.GallerySearchEngine
 import com.sohail.sift.domain.ProtectionEngine
 import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.domain.SavedCleanupPlans
 import com.sohail.sift.domain.ScreenshotFacts
 import com.sohail.sift.domain.ScreenshotInboxClassifier
 import com.sohail.sift.domain.ScreenshotInboxEntry
+import com.sohail.sift.domain.SearchQueryParser
+import com.sohail.sift.domain.SmartCollection
 import com.sohail.sift.domain.StreakStatsCalculator
 import com.sohail.sift.domain.TriageSessionEngine
 import com.sohail.sift.domain.TriageTransition
@@ -60,6 +63,7 @@ import com.sohail.sift.domain.WeeklyActivityStats
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -70,6 +74,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import kotlin.random.Random
@@ -94,6 +99,8 @@ private data class BatchUndoState(
 )
 
 private const val MISSION_AUTOPILOT_REVIEW = "mission_autopilot_review"
+private const val MISSION_SEARCH_RESULTS = "mission_search_results"
+private const val MAX_SMART_COLLECTIONS = 25
 
 private data class DerivedGallerySnapshot(
     val cleanupPlan: CleanupPlan,
@@ -143,6 +150,13 @@ data class SiftUiState(
     val screenshotFacts: Map<Long, ScreenshotFacts> = emptyMap(),
     val screenshotInbox: List<ScreenshotInboxEntry> = emptyList(),
     val isScreenshotInboxOpen: Boolean = false,
+    val isSearchOpen: Boolean = false,
+    val searchQueryText: String = "",
+    val searchResults: List<MediaItem> = emptyList(),
+    val searchChips: List<String> = emptyList(),
+    val searchIsCheckingCamera: Boolean = false,
+    val smartCollections: List<SmartCollection> = emptyList(),
+    val smartCollectionCounts: Map<Long, Int> = emptyMap(),
     val simulatorOptions: List<CleanupSimulationOption> = emptyList(),
     val savedPlans: List<SavedCleanupPlan> = emptyList(),
     val cleanupPlan: CleanupPlan = CleanupPlan(),
@@ -199,6 +213,10 @@ class SiftViewModel(
     private var analysisJob: Job? = null
     private var recomputeJob: Job? = null
     private var launchDeckJob: Job? = null
+    private var searchJob: Job? = null
+    private var searchDeckIds: Set<Long>? = null
+    private val cameraNames = HashMap<Long, String>()
+    private val cameraCheckedIds = HashSet<Long>()
     private var pendingQuickSprintLaunch: Boolean = false
     private var mediaById: Map<Long, MediaItem> = emptyMap()
     private var autopilotDeckIds: Set<Long>? = null
@@ -251,6 +269,8 @@ class SiftViewModel(
             _uiState.update { it.copy(isLoadingGallery = true) }
             try {
             val media = galleryDataSource.loadGalleryMedia()
+            cameraNames.clear()
+            cameraCheckedIds.clear()
             val rawDecisions = triageStore.getAllDecisions()
             // Only show items Sift itself committed to Phone Trash.
             val phoneTrash = galleryDataSource.loadPhoneTrashMedia().filter {
@@ -317,6 +337,8 @@ class SiftViewModel(
             val loadError = galleryDataSource.consumeLastLoadError()
             if (loadError != null) showBanner(loadError)
             publishWidgetUpdate(_uiState.value)
+            refreshSmartCollectionsState()
+            if (_uiState.value.isSearchOpen) runSearch(_uiState.value.searchQueryText)
             consumePendingWidgetQuickSprint()
             startBackgroundAnalysis(media, storedInsights, storedDigests, storedFacts)
             } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -531,15 +553,22 @@ class SiftViewModel(
         launchDeckJob = viewModelScope.launch {
             val state = _uiState.value
             val deck = withContext(computeDispatcher) {
-                val baseDeck = if (mission.type == MissionType.AUTOPILOT_PLAN) {
-                    val plannedIds = autopilotDeckIds.orEmpty()
-                    state.allMedia.filter { item ->
-                        item.id in plannedIds &&
-                            state.decisions[item.id] == null &&
-                            !ProtectionEngine.isHardProtected(item, protectedIds, state.settings.protectedFolders)
+                val baseDeck = when (mission.type) {
+                    MissionType.AUTOPILOT_PLAN -> {
+                        val plannedIds = autopilotDeckIds.orEmpty()
+                        state.allMedia.filter { item ->
+                            item.id in plannedIds &&
+                                state.decisions[item.id] == null &&
+                                !ProtectionEngine.isHardProtected(item, protectedIds, state.settings.protectedFolders)
+                        }
                     }
-                } else {
-                    MissionClassifier.filterItemsForMission(
+                    MissionType.SEARCH_RESULTS -> {
+                        val searchIds = searchDeckIds.orEmpty()
+                        state.allMedia.filter { item ->
+                            item.id in searchIds && state.decisions[item.id] != TriageDecision.COMMITTED_TRASH
+                        }
+                    }
+                    else -> MissionClassifier.filterItemsForMission(
                         mission = mission,
                         items = state.allMedia,
                         insights = state.insights,
@@ -591,6 +620,7 @@ class SiftViewModel(
     fun closeFocusedStudio() {
         clearPendingUndo()
         autopilotDeckIds = null
+        searchDeckIds = null
         _uiState.update {
             it.copy(
                 isSwipeDeckOpen = false,
@@ -604,6 +634,7 @@ class SiftViewModel(
     fun openBinFromDeck() {
         clearPendingUndo()
         autopilotDeckIds = null
+        searchDeckIds = null
         _uiState.update {
             it.copy(
                 isSwipeDeckOpen = false,
@@ -1626,6 +1657,256 @@ class SiftViewModel(
     fun setScreenshotInboxOpen(open: Boolean) {
         _uiState.update { it.copy(isScreenshotInboxOpen = open) }
         if (open) scheduleBackgroundRecompute()
+    }
+
+    // ---- Offline search and saved smart collections ----
+
+    fun setSearchOpen(open: Boolean) {
+        if (open) clearPendingUndo()
+        _uiState.update { it.copy(isSearchOpen = open) }
+        if (open) {
+            viewModelScope.launch {
+                refreshSmartCollectionsState()
+                runSearch(_uiState.value.searchQueryText)
+            }
+        } else {
+            searchJob?.cancel()
+            _uiState.update { it.copy(searchIsCheckingCamera = false) }
+        }
+    }
+
+    fun updateSearchQuery(text: String) {
+        val clean = text.take(SearchQueryParser.MAX_QUERY_LENGTH)
+        _uiState.update { it.copy(searchQueryText = clean) }
+        runSearch(clean)
+    }
+
+    fun openSmartCollection(collection: SmartCollection) {
+        val clean = collection.query.trim().take(SearchQueryParser.MAX_QUERY_LENGTH)
+        _uiState.update { it.copy(isSearchOpen = true, searchQueryText = clean) }
+        viewModelScope.launch {
+            refreshSmartCollectionsState()
+            runSearch(clean)
+        }
+    }
+
+    /** Saves the current query as a smart collection. Relative dates like "last month" re-evaluate on open. */
+    fun saveCurrentSearchAsCollection(name: String?) {
+        val raw = _uiState.value.searchQueryText.trim().take(SearchQueryParser.MAX_QUERY_LENGTH)
+        if (raw.isEmpty()) {
+            showBanner("Type a search first")
+            return
+        }
+        val parsed = SearchQueryParser.parse(raw, todayLocal())
+        if (parsed.isEmpty) {
+            showBanner("Add a word or filter to save this search")
+            return
+        }
+        val cleanName = smartCollectionName(name, raw)
+        viewModelScope.launch {
+            val existing = triageStore.getSmartCollections()
+            if (existing.any { it.query.equals(raw, ignoreCase = true) }) {
+                showBanner("This search is already saved")
+                return@launch
+            }
+            if (existing.size >= MAX_SMART_COLLECTIONS) {
+                showBanner("Smart collections are full ($MAX_SMART_COLLECTIONS). Remove one first.")
+                return@launch
+            }
+            val saved = triageStore.saveSmartCollection(cleanName, raw, nowProvider())
+            if (saved == null) {
+                showBanner("Couldn't save this collection")
+                return@launch
+            }
+            refreshSmartCollectionsState()
+            showBanner("Smart collection saved · $cleanName")
+        }
+    }
+
+    fun deleteSmartCollection(id: Long) {
+        viewModelScope.launch {
+            triageStore.deleteSmartCollection(id)
+            refreshSmartCollectionsState()
+            showBanner("Smart collection removed")
+        }
+    }
+
+    /** Opens the current search results in the swipe deck. Nothing is binned automatically. */
+    fun openSearchResultsInDeck() {
+        val state = _uiState.value
+        val items = state.searchResults
+        if (items.isEmpty()) {
+            showBanner("No search results to review")
+            return
+        }
+        searchJob?.cancel()
+        searchDeckIds = items.mapTo(HashSet(items.size)) { it.id }
+        val mission = CleanupMission(
+            id = MISSION_SEARCH_RESULTS,
+            type = MissionType.SEARCH_RESULTS,
+            title = "Search · ${state.searchQueryText.trim()}",
+            subtitle = "${items.size} items · ${Formatters.formatBytes(items.sumOf { it.sizeBytes })}",
+            itemCount = items.size,
+            totalBytes = items.sumOf { it.sizeBytes }
+        )
+        _uiState.update { it.copy(isSearchOpen = false, searchIsCheckingCamera = false) }
+        launchSwipeDeckForMission(mission, filter = DeckFilter())
+    }
+
+    private fun todayLocal(): LocalDate = Instant.ofEpochMilli(nowProvider()).atZone(zoneId).toLocalDate()
+
+    private fun activeSearchMedia(state: SiftUiState): List<MediaItem> =
+        state.allMedia.filter { state.decisions[it.id] != TriageDecision.COMMITTED_TRASH }
+
+    private fun smartCollectionName(input: String?, query: String): String {
+        val cleaned = (input ?: "")
+            .replace(Regex("[\\p{Cntrl}]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(60)
+        if (cleaned.isNotEmpty()) return cleaned
+        return query.replace(Regex("\\s+"), " ").trim().take(48).ifEmpty { "Saved search" }
+    }
+
+    private fun searchGroups(media: List<MediaItem>, state: SiftUiState) =
+        ExactDuplicateFinder.groupsFromDigests(media, state.digests)
+
+    /**
+     * Runs the deterministic search on the current in-memory index. Camera queries read EXIF names
+     * on demand only for items that already match all other filters; results arrive when done.
+     */
+    private fun runSearch(raw: String) {
+        searchJob?.cancel()
+        val text = raw.trim().take(SearchQueryParser.MAX_QUERY_LENGTH)
+        val state = _uiState.value
+        val query = SearchQueryParser.parse(text, todayLocal())
+        if (text.isEmpty() || query.isEmpty) {
+            _uiState.update {
+                it.copy(searchResults = emptyList(), searchChips = emptyList(), searchIsCheckingCamera = false)
+            }
+            return
+        }
+        val chips = SearchQueryParser.describe(query)
+        val media = activeSearchMedia(state)
+        // Camera names come from EXIF on demand, so first collect all items that match the other filters.
+        val preQuery = if (query.camera != null) query.copy(camera = null) else query
+        val candidates = if (preQuery.isEmpty) {
+            // Camera-only query: every active item is a candidate until EXIF says otherwise.
+            media
+        } else {
+            GallerySearchEngine.search(
+                items = media,
+                insights = state.insights,
+                decisions = state.decisions,
+                similarClusters = state.similarClusters,
+                exactGroups = searchGroups(media, state),
+                factsByMediaId = state.screenshotFacts,
+                cameraByMediaId = cameraNames,
+                query = preQuery,
+                nowMs = nowProvider(),
+                zoneId = zoneId
+            )
+        }
+        if (query.camera == null) {
+            _uiState.update {
+                it.copy(searchResults = candidates, searchChips = chips, searchIsCheckingCamera = false)
+            }
+            return
+        }
+        val needingCamera = candidates.filter { !it.isVideo && it.id !in cameraCheckedIds }
+        val knownCameraResults = GallerySearchEngine.search(
+            items = media,
+            insights = state.insights,
+            decisions = state.decisions,
+            similarClusters = state.similarClusters,
+            exactGroups = searchGroups(media, state),
+            factsByMediaId = state.screenshotFacts,
+            cameraByMediaId = cameraNames,
+            query = query,
+            nowMs = nowProvider(),
+            zoneId = zoneId
+        )
+        if (needingCamera.isEmpty()) {
+            _uiState.update {
+                it.copy(searchResults = knownCameraResults, searchChips = chips, searchIsCheckingCamera = false)
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(searchResults = knownCameraResults, searchChips = chips, searchIsCheckingCamera = true)
+        }
+        val requestText = _uiState.value.searchQueryText.trim()
+        searchJob = viewModelScope.launch {
+            for (item in needingCamera) {
+                ensureActive()
+                val model = runCatching { galleryDataSource.readExifDetails(item)?.cameraModel }.getOrNull()
+                cameraCheckedIds.add(item.id)
+                if (!model.isNullOrBlank()) cameraNames[item.id] = model
+            }
+            ensureActive()
+            val latest = _uiState.value
+            if (!latest.isSearchOpen || latest.searchQueryText.trim() != requestText) return@launch
+            val finalQuery = SearchQueryParser.parse(requestText, todayLocal())
+            val latestMedia = activeSearchMedia(latest)
+            val finalResults = withContext(computeDispatcher) {
+                GallerySearchEngine.search(
+                    items = latestMedia,
+                    insights = latest.insights,
+                    decisions = latest.decisions,
+                    similarClusters = latest.similarClusters,
+                    exactGroups = searchGroups(latestMedia, latest),
+                    factsByMediaId = latest.screenshotFacts,
+                    cameraByMediaId = cameraNames,
+                    query = finalQuery,
+                    nowMs = nowProvider(),
+                    zoneId = zoneId
+                )
+            }
+            _uiState.update {
+                if (it.searchQueryText.trim() != requestText) {
+                    it
+                } else {
+                    it.copy(
+                        searchResults = finalResults,
+                        searchChips = SearchQueryParser.describe(finalQuery),
+                        searchIsCheckingCamera = false
+                    )
+                }
+            }
+        }
+    }
+
+    /** Loads saved smart collections and recomputes their current match counts. */
+    private suspend fun refreshSmartCollectionsState() {
+        val state = _uiState.value
+        val collections = triageStore.getSmartCollections()
+        val media = activeSearchMedia(state)
+        val groups = searchGroups(media, state)
+        val today = todayLocal()
+        val now = nowProvider()
+        val counts = withContext(computeDispatcher) {
+            collections.associate { collection ->
+                val query = SearchQueryParser.parse(collection.query, today)
+                val count = if (query.isEmpty) {
+                    0
+                } else {
+                    GallerySearchEngine.search(
+                        items = media,
+                        insights = state.insights,
+                        decisions = state.decisions,
+                        similarClusters = state.similarClusters,
+                        exactGroups = groups,
+                        factsByMediaId = state.screenshotFacts,
+                        cameraByMediaId = cameraNames,
+                        query = query,
+                        nowMs = now,
+                        zoneId = zoneId
+                    ).size
+                }
+                collection.id to count
+            }
+        }
+        _uiState.update { it.copy(smartCollections = collections, smartCollectionCounts = counts) }
     }
 
     fun buildBackupJson(): String {

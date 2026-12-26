@@ -29,20 +29,26 @@ Done:
 4. Best Shot Intelligence: sharpness, exposure, highlight/shadow clipping ratio, resolution, original-vs-chat-copy bonus, explanations, multiple suggestions, manual keep override in Similar compare. No face detection (no validated offline model/license; no fake ML).
 5. Similar compare: explanation line, Best shot badge, alternative suggestion, manual keep toggles (synchronized zoom and preferred-original controls still open).
 6. Screenshot Intelligence inbox: locale-aware dates, expiry/upcoming dates, amounts/currency, merchant, URLs, PNR/UTR/order/tracking refs; sections (likely expired, upcoming, financial records, study material, needs review); copy facts, protect, calendar intent, open link only after confirm; opt-in index, clearable; raw OTP digits never stored; tests.
-7. Home and completion experience refresh: new Autopilot summary card, Screenshot inbox card, real plan numbers.
+7. Home and completion experience refresh: Autopilot summary card, Screenshot inbox card, real plan numbers.
 
 Still open from Release B:
 - Synchronized zoom and "keep multiple" compare conveniences.
 - Screenshot index details/throttling for very large libraries (measured on device).
 - Device tests for the new sheets and real-file digest/inbox flows.
 
-## Release C — Intelligent Gallery (planned, not built)
+## Release C — Intelligent Gallery (in progress: search + smart collections done on JVM)
 
-- Natural language search: Layer 1 deterministic parser (dates, size, duration, type, bucket, category, quality) + Layer 2 local metadata / `screenshot_facts` search. Layer 3 semantic embeddings only if a small offline model with clear license is validated; otherwise document as unavailable.
-- Smart collections with custom rule-based queries.
-- Personalized preference learning: smoothed, time-decayed category/folder/bucket preferences with view/reset/disable UI; never bypasses protection.
-- Video intelligence: metadata-based flags first (exists partly in missions); keyframe sampling with bounded work, side-by-side compare, trim export with explicit quality warning (needs device + MediaMuxer work).
-- Privacy Inspector: detect GPS/EXIF/links/QR/text in share flow; irreversible pixel redaction export; manual boxes; clean share sheet entry.
+Done:
+- **Deterministic offline natural-language search:** `SearchQueryParser` + `GallerySearchEngine`. Parses dates (last/this week/month/year, last N days/weeks/months/years, today, yesterday, on this day, years, months, ISO dates, before/after/since), type (photo/video/screenshot), size (over/under), duration (longer/shorter), `folder:`/`album:`/`bucket:`, `camera:` (EXIF read on demand), screenshot categories (OTP, payment receipt, meme, notes), quality (blurry/dark, duplicates, similar, heavy/space hogs), decisions (unsorted, kept, favorites, binned), quoted phrases, and sort (newest/oldest/largest first). Results use file names, folders, MIME type, screenshot category and stored facts (merchant, links, reference codes, amounts, dates) — never raw OCR text. Chips show how the query was parsed. Search sheet with example queries, results grid (first 60, tap for details), and "Review in swipe deck" via `MissionType.SEARCH_RESULTS`.
+- **Saved smart collections:** SQLite `smart_collections` (DB v6), max 25, duplicate query rejected, optional name (auto name if blank), live match count, open to rerun with relative dates re-evaluated, delete. Camera-based collection counts use cached camera names until the collection is opened. Not yet in backup v2.
+- Tests: GallerySearchTest (8), SiftViewModelTest search/camera/deck tests (3). Total 15 suites, 102 tests.
+
+Still planned from Release C:
+- Personalized preference learning: smoothed, time-decayed category/folder/bucket preferences with view/reset/disable UI; never bypasses protection; off by default.
+- Video intelligence: metadata-based flags with tests; keyframe sampling/trim export need device + MediaMuxer work.
+- Privacy Inspector: EXIF GPS / links / OTP-flag / chat-copy risk view in share/details; irreversible pixel redaction export (device work; only if honest and tested).
+- Layer 3 semantic embeddings: only if a small offline model with clear license is validated; otherwise document as unavailable.
+- Optional: backup v3 including smart collections (needs owner decision).
 
 ## Release D — Premium Experience (planned, not built)
 
