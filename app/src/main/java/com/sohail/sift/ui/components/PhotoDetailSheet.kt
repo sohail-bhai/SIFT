@@ -48,6 +48,8 @@ import com.sohail.sift.data.media.MediaExifDetails
 import com.sohail.sift.data.model.MediaInsight
 import com.sohail.sift.data.model.MediaItem
 import com.sohail.sift.domain.Formatters
+import com.sohail.sift.domain.PrivacyReport
+import com.sohail.sift.domain.VideoIntelligence
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +64,8 @@ fun PhotoDetailSheet(
     onSaveToAlbum: (() -> Unit)? = null,
     onBinSameFolder: (() -> Unit)? = null,
     isProtected: Boolean = false,
-    onToggleProtect: (() -> Unit)? = null
+    onToggleProtect: (() -> Unit)? = null,
+    privacyReport: PrivacyReport? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -163,6 +166,42 @@ fun PhotoDetailSheet(
                     "Focus & Exposure",
                     "Sharpness ${insight.sharpnessScore.toInt()} • Luma ${insight.meanBrightness.toInt()}/255"
                 )
+            }
+            if (item.isVideo) {
+                val videoFacts = VideoIntelligence.analyze(item, System.currentTimeMillis())
+                if (videoFacts.flags.isNotEmpty()) {
+                    DetailRow("Video signals", videoFacts.flags.joinToString(" · ") { it.label })
+                }
+            }
+
+            if (privacyReport != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Privacy check · ${privacyReport.risk.label} risk",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = privacyReport.summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                for (finding in privacyReport.findings) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "${finding.severity.label} · ${finding.title}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = finding.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             if (onToggleProtect != null) {

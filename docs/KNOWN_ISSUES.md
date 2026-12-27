@@ -12,14 +12,14 @@ Classified by impact. "Device" = cannot be verified without hardware.
 6. **Protection gaps.** No Android `IS_FAVORITE` import, no protected date-ranges or events, no cluster/album-level protect UI. Protected folders are matched by bucket name, path segment, or filename prefix — not by volume identity.
 7. **Simulator cost.** Each derived snapshot runs the planner five extra times for the simulator. The 4,000-item JVM fixture passes, but large-library timing on a phone is unmeasured.
 8. **Saved plans are plain SQLite rows.** No encryption; same as other triage data. Loading a saved plan after deleting/changing files or protecting items revalidates and can report a large honest shortfall; it does not silently re-target.
-9. **Weekly ring accessibility** (8 sp text, no progressbar semantics) unchanged. No reduced-motion support; fixed-tile large-font clipping unaddressed; landscape/tablet layouts unverified.
+9. **Accessibility follow-through.** Weekly ring now has progressbar semantics + a content description and the hero/backdrop/empty-state/screen transition respect the system animation-off setting. A full TalkBack pass, large-font clipping (fixed tiles) and landscape/tablet layouts still need a device.
 10. **Localization.** UI text is hardcoded English; voice parser English-only; numeric date interpretation uses locale country (US/CA month-first, else day-first) which can still misread ambiguous dates.
 
 ## Open — search and smart collections (new)
 
 10a. **Search covers metadata and stored facts only.** Text terms match file names, folders, paths, MIME type, screenshot category names and stored screenshot facts (merchant, links, reference codes, amounts, dates). Raw OCR text is never stored or searched. With the screenshot index off, unindexed screenshots cannot be found by merchant, amount, reference code or link.
 10b. **Camera search timing is unmeasured on device.** The first `camera:` query reads EXIF for every non-video item that matches the other filters (one cache entry per item per library load, including items without a camera name). On a large library this can take time; results show when the scan finishes ("Reading camera names from photo details…"). The cache is in memory only and clears on refresh.
-10c. **Smart collections are not in backups yet.** Backup stays v2 (decisions, settings, protected items/folders, screenshot-index flag). Collections live only in local SQLite until a backup v3 is agreed with the owner.
+10c. **Smart collections are in backup v3.** Backup v3 adds smart collections and the new preference/radar settings; v1 and v2 files still import. Collections imported from a backup are deduped by query and capped at 25.
 10d. **Camera collection counts can read 0 until opened.** Counts recompute on library refresh, search open, save and delete. A camera-based collection opened for the first time triggers the EXIF scan, then counts become accurate. Counts also become stale after swipes until the sheet is reopened.
 10e. **Search parser limits.** Supported: relative periods and last N units, today/yesterday, on this day, years, months, ISO dates, before/after/since; photo/video/screenshot; over/under size and duration (kb/mb/gb; s/sec/min/hr); folder:/album:/bucket:, camera:, otp/receipt/meme/notes; blurry/dark, duplicates, similar, heavy/space hogs, unsorted/kept/favorites/binned; quoted phrases; newest/oldest/largest first. Not supported: "between X and Y", `sort:` tokens, multiple camera or kind values, more than one time unit in a phrase. Bare "may" is treated as text; use "may 2025" or "in may" for the month.
 10f. **Search result grid shows at most 60 items.** The sheet says so and "Review in swipe deck" opens all results. The sheet UI, keyboard, and back handling were never viewed on a device.
@@ -33,9 +33,20 @@ Classified by impact. "Device" = cannot be verified without hardware.
 15. Screenshot inbox actions: calendar intent and link confirm flow are untested on device; calendar insert availability depends on an installed calendar app.
 16. Simulator comparison is read-only (shows trade-offs); it does not offer one-tap "apply option" beyond the existing target/mode/protection controls.
 
+## Open — Release C/D/E JVM items (new)
+
+17. **New sheets and cards never viewed on a device.** Time Machine, Wrapped, Home Radar card, Settings personalization/radar section, details Privacy check, Video signals row, share privacy line: UI, scrolling, Back and input gate are untested.
+18. **Learned ordering limits.** Only Quick Sprint ordering is affected (0..10 bonus). Needs at least 5 swipe signals after reset within the last 120 days; decisions before the reset timestamp are ignored. Her mapping uses folder name and item type only.
+19. **Video intelligence is metadata only.** It never opens a video; keyframes and trim export are not built. 4K means width ≥ 3840 or height ≥ 2160; “heavy” means ≥ 100 MB; “long” means ≥ 1 minute.
+20. **Privacy Inspector limits.** Risk view only — no pixel redaction export. It relies on EXIF presence flags, stored screenshot facts (only when the screenshot index is on) and folder classification; video metadata is not checked and the report says so.
+21. **Time Machine limits.** History comes from item dates; months before install have no snapshots and are not fabricated. Snapshots are per-month totals (max 24) overwritten on refresh only when count/bytes/unsorted change. No storage forecasting yet.
+22. **SIFT Radar limits.** No notifications (device). Baseline is a timestamp: re-dated older files or clock changes can move items in or out of “new”. Items with any decision are ignored.
+23. **Wrapped limits.** Current-year only; protected and committed-trash items excluded; no image export.
+24. **Synthetic evaluation is fixture-only.** Precision/recall of 1.0 comes from hand-written texts and digests, not real screenshots or real duplicate files.
+
 ## Planned (not built) — see IMPLEMENTATION_ROADMAP.md
 
-- Preference learning, video keyframes/trim, pixel-redaction privacy inspector, time machine, radar, wrapped recap, Baseline Profiles/Macrobenchmark, ML fixture evaluation.
+- Device verification of all new surfaces; video keyframes/trim; pixel-redaction export; Radar notifications; Wrapped image export; Baseline Profiles/Macrobenchmark; device validation matrix; signed release/Play submission; semantic embeddings (only with a validated offline model).
 
 ## Fixed in this phase
 

@@ -20,6 +20,9 @@ Sift is designed to work without internet access.
 | Screenshot facts (dates, expiry, amounts, merchant, links, reference codes, OTP-present flag) | SQLite `screenshot_facts` | Optional Screenshot inbox | Off by default; Screenshot inbox → Clear screenshot index; clearing app data |
 | Saved Autopilot plans (name, request, candidate IDs, bytes, time) | SQLite `saved_cleanup_plans` | Resume a review plan later | Delete each plan; clearing app data |
 | Saved smart collections (name, query text, created time) | SQLite `smart_collections` | Re-run saved searches later | Delete each collection in the Search sheet; clearing app data |
+| Monthly gallery snapshots (month, total count, total bytes, unsorted count, time) | SQLite `gallery_snapshots` | Gallery Time Machine local history | Clearing app data |
+| Learned ordering weights (derived on the phone; not stored separately) and reset time | DataStore `sift_settings` (`preference_learning_enabled`, `preference_reset_at_ms`) | Optional Personalized ordering; off by default | Turn the setting off; Reset learned preferences; clearing app data |
+| Radar setting and baseline time | DataStore `sift_settings` (`radar_enabled`, `radar_baseline_at_ms`) | Optional SIFT Radar new-clutter report; off by default | Turn the setting off; “Mark seen” moves the baseline; clearing app data |
 | Privacy shield startup flag | SharedPreferences `sift_privacy_shield` | Apply screenshot blocking before the first frame | Updated from settings; clearing app data |
 | Protected media IDs and protected folders | SQLite `protected_media`, DataStore `protected_folders` | Keep protected media out of cleanup plans | Unprotect item/folder; clearing app data |
 | Settings (theme, swipe feel, lock options, album covers, weekly goal, etc.) | DataStore `sift_settings` | Remember preferences | Clearing app data |
@@ -27,6 +30,8 @@ Sift is designed to work without internet access.
 | Widget snapshot (counts, bytes, streak, locked flag) | SharedPreferences widget store | Draw the home-screen widget | Clearing app data; widget hides counts when app lock is on |
 
 OCR runs on-device with bundled ML Kit text recognition. Sift stores the resulting category (for example Temporary OTP or Payment receipt). The optional Screenshot inbox (off by default) additionally stores derived facts only: dates, expiry date, amounts, merchant names, links, reference codes and a boolean "contains OTP code" flag. Sift never stores raw OCR text or OTP digits. The index is independently clearable from the Screenshot inbox or Settings. Analysis runs on-device; nothing leaves the phone.
+
+Optional Personalized ordering reads your local decision history to compute folder/type weights on the phone. It is off by default, used only to order Quick Sprint suggestions, never changes protection or decisions, and can be reset in Settings. Optional SIFT Radar compares current unsorted items with a local baseline time. The details and share sheets show a privacy risk check from data already stored on the phone; Sift does not scan image pixels for it and does not read video metadata (the report says so). Gallery Time Machine and Gallery Wrapped are built on the phone; Wrapped leaves out protected and trashed items.
 
 ## Permissions and what they are used for
 
@@ -44,7 +49,7 @@ Transitive libraries (Glance/WorkManager) add `FOREGROUND_SERVICE`, `RECEIVE_BOO
 
 ## Backups
 
-Android cloud backup is disabled (`android:allowBackup="false"`). You can manually export a JSON backup to a file you choose. Format v2 contains decisions, settings, protected folders, protected item IDs and the screenshot-index setting. It does not contain photos, raw OCR text, screenshot facts or digests. Older v1 files still import. Protect the backup file; it contains your decision history and protection choices.
+Android cloud backup is disabled (`android:allowBackup="false"`). You can manually export a JSON backup to a file you choose. Format v3 contains decisions, settings, protected folders, protected item IDs, the screenshot-index setting, smart collections and the preference/radar settings. It does not contain photos, raw OCR text, screenshot facts, digests or monthly snapshots. Older v1 and v2 files still import. Protect the backup file; it contains your decision history, saved searches and protection choices.
 
 ## Children, data sales, changes
 

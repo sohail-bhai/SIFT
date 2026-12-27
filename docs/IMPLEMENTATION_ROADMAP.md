@@ -36,33 +36,45 @@ Still open from Release B:
 - Screenshot index details/throttling for very large libraries (measured on device).
 - Device tests for the new sheets and real-file digest/inbox flows.
 
-## Release C — Intelligent Gallery (in progress: search + smart collections done on JVM)
+## Release C — Intelligent Gallery (done on JVM; device verification pending)
 
 Done:
 - **Deterministic offline natural-language search:** `SearchQueryParser` + `GallerySearchEngine`. Parses dates (last/this week/month/year, last N days/weeks/months/years, today, yesterday, on this day, years, months, ISO dates, before/after/since), type (photo/video/screenshot), size (over/under), duration (longer/shorter), `folder:`/`album:`/`bucket:`, `camera:` (EXIF read on demand), screenshot categories (OTP, payment receipt, meme, notes), quality (blurry/dark, duplicates, similar, heavy/space hogs), decisions (unsorted, kept, favorites, binned), quoted phrases, and sort (newest/oldest/largest first). Results use file names, folders, MIME type, screenshot category and stored facts (merchant, links, reference codes, amounts, dates) — never raw OCR text. Chips show how the query was parsed. Search sheet with example queries, results grid (first 60, tap for details), and "Review in swipe deck" via `MissionType.SEARCH_RESULTS`.
 - **Saved smart collections:** SQLite `smart_collections` (DB v6), max 25, duplicate query rejected, optional name (auto name if blank), live match count, open to rerun with relative dates re-evaluated, delete. Camera-based collection counts use cached camera names until the collection is opened. Not yet in backup v2.
 - Tests: GallerySearchTest (8), SiftViewModelTest search/camera/deck tests (3). Total 15 suites, 102 tests.
 
-Still planned from Release C:
-- Personalized preference learning: smoothed, time-decayed category/folder/bucket preferences with view/reset/disable UI; never bypasses protection; off by default.
-- Video intelligence: metadata-based flags with tests; keyframe sampling/trim export need device + MediaMuxer work.
-- Privacy Inspector: EXIF GPS / links / OTP-flag / chat-copy risk view in share/details; irreversible pixel redaction export (device work; only if honest and tested).
-- Layer 3 semantic embeddings: only if a small offline model with clear license is validated; otherwise document as unavailable.
-- Optional: backup v3 including smart collections (needs owner decision).
+Added in this phase (Release C completion, JVM):
+- **Personalized ordering (opt-in, off by default):** `PreferenceModel` — time-decayed folder/type weights from the local log (14-day half-life, 120-day lookback, min 5 signals), normalized 0..1, applied only as a 0..10 point Quick Sprint ordering bonus; Settings shows a plain summary and Reset (keeps swipe history).
+- **Video intelligence (metadata only):** `VideoIntelligence` — screen recording, chat/download video, 4K+, 100 MB+, 1 min+, short clip, older than a year; shown in details; no file reads.
+- **Privacy Inspector (risk view):** `PrivacyInspector` — LOW/MEDIUM/HIGH with plain findings from EXIF GPS, camera model, OTP flag, stored links/payments/refs/expiry, chat copy, identical copy count; details + share; videos marked “metadata not checked”.
+- **Backup v3:** smart collections + new settings; v1/v2 still decode.
+- Tests: ReleaseCDLogicTest (10), ReleaseEEvaluationTest (3), SiftViewModelTest +4. Total 17 suites, 119 tests.
 
-## Release D — Premium Experience (planned, not built)
+Still open from Release C:
+- Keyframe sampling / trim export (device + MediaMetadataRetriever/MediaMuxer).
+- Pixel-redaction export (device bitmap + MediaStore write); only if honest and tested.
+- Layer 3 semantic embeddings: only if a small offline model with clear license is validated; otherwise documented as unavailable.
 
-- Gallery Time Machine: monthly growth from MediaStore dates; local snapshots from install onward (never fabricated).
-- SIFT Radar: incremental new-clutter detection, opt-in notifications (device), storage forecasting only with enough history.
-- Gallery Wrapped with locally generated recap images, sensitive/protected media excluded by default.
-- Design system pass (tokens, typography scale, shapes, motion, haptic patterns, reduce-motion support).
-- Accessibility: TalkBack semantics, weekly ring size/contrast, large fonts, landscape/tablet layouts, non-gesture alternatives.
-- Performance: Baseline Profiles, Macrobenchmark, synthetic fixture galleries (JVM 4,000-item fixture exists; device 100 → 100k still needed), paging if needed, batched writes, profile before/after.
+## Release D — Premium Experience (JVM logic done; device items open)
 
-## Release E — Production (planned)
+Done on JVM:
+- **Gallery Time Machine:** monthly growth from item dates (last 24 months, cumulative, growth, busiest month, average); local snapshots in SQLite v7 `gallery_snapshots`, recorded from install onward (never fabricated); `TimeMachineSheet` + Home card.
+- **SIFT Radar (opt-in, off by default):** new unsorted items dated after the baseline; clutter buckets (screenshots, chat/download, blurry, large videos); Home card with “Mark seen”; reports only, never bins.
+- **Gallery Wrapped:** current-year recap from real items/decisions/weekly stats; protected and committed-trash items excluded; `WrappedSheet` + Home card; no image export yet.
+- **Reduced motion:** screen transition uses a short fade only when system animations are off; hero/backdrop/empty-state already did this. **Accessibility:** weekly ring already had progressbar semantics + description (docs corrected); TalkBack/large-font/landscape/tablet checks still need a device.
 
+Still open from Release D (device/owner):
+- Baseline Profiles, Macrobenchmark, 100 → 100k device fixture timing, paging decision, storage forecasting with enough history.
+- Radar notifications (opt-in channel), Wrapped image export, full design-token pass, TalkBack/landscape/tablet verification.
+
+## Release E — Production (fixtures done on JVM; device/owner items open)
+
+Done on JVM:
+- Synthetic evaluation fixtures (`ReleaseEEvaluationTest`): screenshot category precision/recall on hand-written texts (OTP, receipt, notes, meme), payment fact extraction fixture, duplicate precision/recall on synthetic digest groups. All 1.0 on fixtures — logic proof only, not real-world accuracy.
+
+Still open:
 - Device validation matrix using synthetic fixture media (never the owner's photos).
-- ML evaluation dataset (synthetic fixtures): confusion matrix for screenshot categories, duplicate precision/recall, latency/memory/APK size measurements.
+- Real-world quality evaluation set, latency/memory/APK size measurements.
 - Documentation drafts exist: `PLAY_LISTING_DRAFT.md`, `DATA_SAFETY_DRAFT.md`, `RELEASE_CHECKLIST.md`, `ATTRIBUTION.md`; owner must review and complete.
 - Signed release via owner keystore (`keystore.properties`); Play closed test.
 - Optional: install Android SDK 37 + Kotlin 2.5 to adopt newer AndroidX versions.

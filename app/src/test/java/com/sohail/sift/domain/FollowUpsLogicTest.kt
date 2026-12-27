@@ -149,17 +149,30 @@ class FollowUpsLogicTest {
             appLockDelay = AppLockDelay.FIVE_MINUTES,
             albumLastSavedUris = mapOf("memes" to "content://media/1"),
             protectedFolders = setOf("Camera", "Receipts"),
-            screenshotIndexEnabled = true
+            screenshotIndexEnabled = true,
+            preferenceLearningEnabled = true,
+            preferenceResetAtMs = 1234L,
+            radarEnabled = true,
+            radarBaselineAtMs = 5678L
         )
         val decisions = mapOf(5L to TriageDecision.KEPT, 9L to TriageDecision.STAGED_BIN)
         val protectedIds = setOf(11L, 22L, 33L)
-        val json = BackupCodec.encode(decisions, settings, protectedIds)
-        assertTrue(json.contains("\"version\": 2"))
+        val collections = listOf(
+            SmartCollection(1L, "Beach trips", "beach folder:Camera", 1000L),
+            SmartCollection(2L, "Old photos", "photos before 2025", 2000L)
+        )
+        val json = BackupCodec.encode(decisions, settings, protectedIds, collections)
+        assertTrue(json.contains("\"version\": 3"))
+        assertTrue(json.contains("smartCollections"))
         val decoded = BackupCodec.decode(json)
         assertNotNull(decoded)
         assertEquals(decisions, decoded!!.decisions)
         assertEquals(settings, decoded.settings)
         assertEquals(protectedIds, decoded.protectedIds)
+        assertEquals(2, decoded.smartCollections.size)
+        assertEquals("Beach trips", decoded.smartCollections[0].name)
+        assertEquals("beach folder:Camera", decoded.smartCollections[0].query)
+        assertEquals(2000L, decoded.smartCollections[1].createdAtMs)
     }
 
     @Test

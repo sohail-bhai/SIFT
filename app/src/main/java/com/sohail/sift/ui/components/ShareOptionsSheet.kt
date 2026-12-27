@@ -37,6 +37,7 @@ import coil3.compose.AsyncImage
 import com.sohail.sift.data.media.MediaExifDetails
 import com.sohail.sift.data.model.MediaItem
 import com.sohail.sift.domain.Formatters
+import com.sohail.sift.domain.PrivacyReport
 
 /**
  * Privacy-first Share confirmation sheet highlighting whether GPS/EXIF tags exist
@@ -47,6 +48,7 @@ import com.sohail.sift.domain.Formatters
 fun ShareOptionsSheet(
     item: MediaItem,
     exif: MediaExifDetails?,
+    privacyReport: PrivacyReport? = null,
     onShareCleanCopy: () -> Unit,
     onShareOriginal: () -> Unit,
     onDismiss: () -> Unit
@@ -125,6 +127,22 @@ fun ShareOptionsSheet(
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (privacyReport != null && privacyReport.findings.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Privacy check · ${privacyReport.risk.label} risk · ${privacyReport.summary}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                for (finding in privacyReport.findings.take(4)) {
+                    Text(
+                        text = "• ${finding.title}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

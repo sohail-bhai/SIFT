@@ -30,6 +30,7 @@ import com.sohail.sift.data.model.MediaInsight
 import com.sohail.sift.data.model.MediaItem
 import com.sohail.sift.data.model.MissionType
 import com.sohail.sift.data.model.MonthSummary
+import com.sohail.sift.data.model.ScreenshotCategory
 import com.sohail.sift.data.model.StorageBreakdown
 import com.sohail.sift.data.model.ThemePreference
 import com.sohail.sift.data.model.ThemeSkin
@@ -44,11 +45,22 @@ import com.sohail.sift.domain.CleanupPlanner
 import com.sohail.sift.domain.CleanupRequest
 import com.sohail.sift.domain.CleanupSimulationOption
 import com.sohail.sift.domain.CleanupSimulator
+import com.sohail.sift.domain.ClutterRadar
 import com.sohail.sift.domain.ExactDuplicateFinder
 import com.sohail.sift.domain.ExactDigest
 import com.sohail.sift.domain.Formatters
 import com.sohail.sift.domain.GallerySearchEngine
+import com.sohail.sift.domain.GallerySnapshotRecord
+import com.sohail.sift.domain.GalleryTimeMachine
+import com.sohail.sift.domain.GalleryWrapped
+import com.sohail.sift.domain.GalleryWrappedRecap
+import com.sohail.sift.domain.PreferenceModel
+import com.sohail.sift.domain.PreferenceProfile
+import com.sohail.sift.domain.PrivacyInspector
+import com.sohail.sift.domain.PrivacyReport
+import com.sohail.sift.domain.PrivacySignals
 import com.sohail.sift.domain.ProtectionEngine
+import com.sohail.sift.domain.RadarReport
 import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.domain.SavedCleanupPlans
 import com.sohail.sift.domain.ScreenshotFacts
@@ -57,6 +69,7 @@ import com.sohail.sift.domain.ScreenshotInboxEntry
 import com.sohail.sift.domain.SearchQueryParser
 import com.sohail.sift.domain.SmartCollection
 import com.sohail.sift.domain.StreakStatsCalculator
+import com.sohail.sift.domain.TimeMachineReport
 import com.sohail.sift.domain.TriageSessionEngine
 import com.sohail.sift.domain.TriageTransition
 import com.sohail.sift.domain.WeeklyActivityStats
@@ -115,6 +128,9 @@ private data class DerivedGallerySnapshot(
     val favoriteItems: List<MediaItem>,
     val screenshotInbox: List<ScreenshotInboxEntry>,
     val simulatorOptions: List<CleanupSimulationOption>,
+    val timeMachine: TimeMachineReport,
+    val radarReport: RadarReport,
+    val wrappedRecap: GalleryWrappedRecap,
     val totalPhotosCount: Int,
     val totalUnsortedCount: Int,
     val totalKeptCount: Int,
@@ -158,6 +174,15 @@ data class SiftUiState(
     val smartCollections: List<SmartCollection> = emptyList(),
     val smartCollectionCounts: Map<Long, Int> = emptyMap(),
     val simulatorOptions: List<CleanupSimulationOption> = emptyList(),
+    val timeMachine: TimeMachineReport = TimeMachineReport(),
+    val radarReport: RadarReport = RadarReport(),
+    val wrappedRecap: GalleryWrappedRecap = GalleryWrappedRecap(),
+    val preferenceProfile: PreferenceProfile = PreferenceProfile(),
+    val preferenceSummary: String = PreferenceModel.summary(PreferenceProfile()),
+    val selectedDetailPrivacy: PrivacyReport? = null,
+    val pendingSharePrivacy: PrivacyReport? = null,
+    val isTimeMachineOpen: Boolean = false,
+    val isWrappedOpen: Boolean = false,
     val savedPlans: List<SavedCleanupPlan> = emptyList(),
     val cleanupPlan: CleanupPlan = CleanupPlan(),
     val isAutopilotOpen: Boolean = false,
@@ -223,6 +248,10 @@ class SiftViewModel(
     @Volatile
     private var protectedIds: Set<Long> = emptySet()
     @Volatile
+    private var preferenceProfile: PreferenceProfile = PreferenceProfile()
+    @Volatile
+    private var gallerySnapshots: List<GallerySnapshotRecord> = emptyList()
+    @Volatile
     private var autopilotTargetBytes: Long = AUTOPILOT_ONE_GB
     @Volatile
     private var autopilotMode: CleanupMode = CleanupMode.BALANCED
@@ -240,10 +269,23 @@ class SiftViewModel(
     init {
         viewModelScope.launch {
             settingsRepository.settingsFlow.collect { settings ->
-                val wasLocked = _uiState.value.settings.appLockEnabled
+                val previous = _uiState.value.settings
+                val wasLocked = previous.appLockEnabled
                 _uiState.update { it.copy(settings = settings) }
                 if (wasLocked != settings.appLockEnabled) {
                     publishWidgetUpdate(_uiState.value)
+                }
+                val preferencesChanged =
+                    previous.preferenceLearningEnabled != settings.preferenceLearningEnabled ||
+                        previous.preferenceResetAtMs != settings.preferenceResetAtMs
+                val radarChanged =
+                    previous.radarEnabled != settings.radarEnabled ||
+                        previous.radarBaselineAtMs != settings.radarBaselineAtMs
+                if (preferencesChanged) {
+                    loadPreferenceProfile(_uiState.value)
+                }
+                if (preferencesChanged || radarChanged) {
+                    scheduleBackgroundRecompute()
                 }
             }
         }
@@ -310,10 +352,37 @@ class SiftViewModel(
             protectedIds = storedProtectedIds
             val committedBytes = triageStore.getTotalCommittedReclaimedBytes()
             val weekly = reloadWeeklyStats()
+            val storedSnapshots = triageStore.getGallerySnapshots()
+            val snapshotNowMs = nowProvider()
+            val activeForSnapshot = media.filter {
+                storedDecisions[it.id] != TriageDecision.COMMITTED_TRASH
+            }
+            val monthRecord = GallerySnapshotRecord(
+                monthKey = Formatters.formatMonthKey(snapshotNowMs, zoneId),
+                totalCount = activeForSnapshot.size,
+                totalBytes = activeForSnapshot.sumOf { it.sizeBytes },
+                unsortedCount = activeForSnapshot.count { storedDecisions[it.id] == null },
+                recordedAtMs = snapshotNowMs
+            )
+            if (!GalleryTimeMachine.hasSameSnapshot(storedSnapshots, monthRecord)) {
+                runCatching { triageStore.upsertGallerySnapshot(monthRecord) }
+            }
+            gallerySnapshots = GalleryTimeMachine.mergeSnapshot(storedSnapshots, monthRecord)
 
             mediaById = withContext(computeDispatcher) { media.associateBy { it.id } }
+            if (_uiState.value.settings.preferenceLearningEnabled) {
+                loadPreferenceProfile(_uiState.value, storedInsights)
+            } else {
+                preferenceProfile = PreferenceProfile()
+                _uiState.update {
+                    it.copy(
+                        preferenceProfile = PreferenceProfile(),
+                        preferenceSummary = PreferenceModel.summary(PreferenceProfile())
+                    )
+                }
+            }
             val snapshot = withContext(computeDispatcher) {
-                computeDerivedSnapshot(media, storedDecisions, storedInsights, storedDigests, storedFacts)
+                computeDerivedSnapshot(media, storedDecisions, storedInsights, storedDigests, storedFacts, weekly)
             }
 
             _uiState.update { state ->
@@ -575,7 +644,8 @@ class SiftViewModel(
                         decisions = state.decisions,
                         similarClusters = state.similarClusters,
                         nowMs = nowProvider(),
-                        zoneId = zoneId
+                        zoneId = zoneId,
+                        preferenceProfile = if (state.settings.preferenceLearningEnabled) preferenceProfile else null
                     )
                 }
                 MissionClassifier.applyDeckFilter(baseDeck, filter)
@@ -1326,12 +1396,22 @@ class SiftViewModel(
 
     fun openDetailsFor(item: MediaItem) {
         clearPendingUndo()
-        _uiState.update { it.copy(selectedDetailItem = item, selectedDetailExif = null) }
+        val initialState = _uiState.value
+        _uiState.update {
+            it.copy(
+                selectedDetailItem = item,
+                selectedDetailExif = null,
+                selectedDetailPrivacy = buildPrivacyReport(initialState, item, null)
+            )
+        }
         viewModelScope.launch {
             val exif = galleryDataSource.readExifDetails(item)
             _uiState.update { state ->
                 if (state.selectedDetailItem?.id == item.id) {
-                    state.copy(selectedDetailExif = exif)
+                    state.copy(
+                        selectedDetailExif = exif,
+                        selectedDetailPrivacy = buildPrivacyReport(state, item, exif)
+                    )
                 } else {
                     state
                 }
@@ -1340,7 +1420,45 @@ class SiftViewModel(
     }
 
     fun closeDetails() {
-        _uiState.update { it.copy(selectedDetailItem = null, selectedDetailExif = null) }
+        _uiState.update {
+            it.copy(selectedDetailItem = null, selectedDetailExif = null, selectedDetailPrivacy = null)
+        }
+    }
+
+    /** Explainable privacy check from stored local signals. Never reads pixels or video tags. */
+    private fun buildPrivacyReport(
+        state: SiftUiState,
+        item: MediaItem,
+        exif: MediaExifDetails?
+    ): PrivacyReport {
+        val facts = state.screenshotFacts[item.id]
+        val insight = state.insights[item.id]
+        val sha = state.digests[item.id]?.sha256.orEmpty()
+        val exactCopies = if (sha.isBlank()) {
+            0
+        } else {
+            state.allMedia.count { other ->
+                other.id != item.id && state.digests[other.id]?.sha256 == sha
+            }
+        }
+        return PrivacyInspector.inspect(
+            PrivacySignals(
+                isVideo = item.isVideo,
+                hasLocationTag = exif?.hasLocationTag == true,
+                cameraModel = exif?.cameraModel,
+                isScreenshot = MissionClassifier.isScreenshot(item),
+                containsOtpCode = facts?.containsOtpCode == true ||
+                    insight?.screenshotCategory == ScreenshotCategory.OTP_CODE,
+                urlCount = facts?.urls?.size ?: 0,
+                amountCount = facts?.amounts?.size ?: 0,
+                hasMerchant = !facts?.merchant.isNullOrBlank(),
+                hasExpiry = facts?.expiryIso != null,
+                referenceCodeCount = facts?.referenceCodes?.size ?: 0,
+                isChatOrDownloadCopy = MissionClassifier.isChatOrDownload(item),
+                exactCopyCount = exactCopies,
+                isProtected = item.id in state.protectedIds
+            )
+        )
     }
 
     fun setSettingsOpen(open: Boolean) {
@@ -1432,6 +1550,108 @@ class SiftViewModel(
 
     fun updateAppLockDelay(delay: AppLockDelay) {
         viewModelScope.launch { settingsRepository.setAppLockDelay(delay) }
+    }
+
+    // ---- Optional learned ordering, SIFT Radar, Time Machine, Wrapped ----
+
+    fun updatePreferenceLearningEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setPreferenceLearningEnabled(enabled)
+            showBanner(
+                if (enabled) {
+                    "Personalized ordering on. It only reorders suggestions and stays on this phone."
+                } else {
+                    "Personalized ordering off"
+                }
+            )
+        }
+    }
+
+    /** Clears learned ordering preferences. Swipe history and decisions are kept. */
+    fun resetLearnedPreferences() {
+        viewModelScope.launch {
+            settingsRepository.setPreferenceResetAtMs(nowProvider())
+            preferenceProfile = PreferenceProfile()
+            _uiState.update {
+                it.copy(
+                    preferenceProfile = PreferenceProfile(),
+                    preferenceSummary = PreferenceModel.summary(PreferenceProfile())
+                )
+            }
+            scheduleBackgroundRecompute()
+            showBanner("Learned ordering preferences cleared")
+        }
+    }
+
+    fun updateRadarEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setRadarEnabled(enabled)
+            if (enabled && _uiState.value.settings.radarBaselineAtMs <= 0L) {
+                settingsRepository.setRadarBaselineAtMs(nowProvider())
+            }
+            showBanner(
+                if (enabled) "SIFT Radar on. New clutter is reported, never auto-binned." else "SIFT Radar off"
+            )
+        }
+    }
+
+    /** Sets the radar baseline to now, so only items added after this moment are reported next. */
+    fun dismissRadarReport() {
+        viewModelScope.launch {
+            settingsRepository.setRadarBaselineAtMs(nowProvider())
+            showBanner("Radar report marked as seen")
+        }
+    }
+
+    fun setTimeMachineOpen(open: Boolean) {
+        _uiState.update { it.copy(isTimeMachineOpen = open) }
+        if (open) scheduleBackgroundRecompute()
+    }
+
+    fun setWrappedOpen(open: Boolean) {
+        _uiState.update { it.copy(isWrappedOpen = open) }
+        if (open) scheduleBackgroundRecompute()
+    }
+
+    private suspend fun loadPreferenceProfile(
+        state: SiftUiState,
+        insights: Map<Long, MediaInsight>? = null
+    ) {
+        val settings = state.settings
+        if (!settings.preferenceLearningEnabled) {
+            preferenceProfile = PreferenceProfile()
+            _uiState.update {
+                it.copy(
+                    preferenceProfile = PreferenceProfile(),
+                    preferenceSummary = PreferenceModel.summary(PreferenceProfile())
+                )
+            }
+            return
+        }
+        val now = nowProvider()
+        val since = maxOf(
+            settings.preferenceResetAtMs,
+            now - PreferenceModel.LOOKBACK_DAYS * 86_400_000L
+        )
+        val entries = runCatching { triageStore.getRecentDecisionLog(since) }.getOrDefault(emptyList())
+            .filter { settings.preferenceResetAtMs <= 0L || it.updatedAtMs > settings.preferenceResetAtMs }
+        val itemsById = mediaById
+        val insightMap = insights ?: state.insights
+        val profile = withContext(computeDispatcher) {
+            PreferenceModel.compute(
+                entries = entries,
+                itemsById = itemsById,
+                insights = insightMap,
+                nowMs = now
+            )
+        }
+        preferenceProfile = profile
+        _uiState.update {
+            it.copy(
+                preferenceProfile = profile,
+                preferenceSummary = PreferenceModel.summary(profile)
+            )
+        }
     }
 
     fun setAutopilotOpen(open: Boolean) {
@@ -1911,7 +2131,12 @@ class SiftViewModel(
 
     fun buildBackupJson(): String {
         val state = _uiState.value
-        return BackupCodec.encode(state.decisions, state.settings, state.protectedIds)
+        return BackupCodec.encode(
+            decisions = state.decisions,
+            settings = state.settings,
+            protectedIds = state.protectedIds,
+            smartCollections = state.smartCollections
+        )
     }
 
     fun importBackup(json: String) {
@@ -1928,6 +2153,23 @@ class SiftViewModel(
                 triageStore.setProtected(id, true)
             }
             refreshLibrary()
+            if (backup.smartCollections.isNotEmpty()) {
+                val existing = triageStore.getSmartCollections()
+                val knownQueries = existing.map { it.query.lowercase(Locale.ROOT) }.toMutableSet()
+                var total = existing.size
+                for (collection in backup.smartCollections) {
+                    if (total >= MAX_SMART_COLLECTIONS) break
+                    val key = collection.query.lowercase(Locale.ROOT)
+                    if (!knownQueries.add(key)) continue
+                    val saved = triageStore.saveSmartCollection(
+                        collection.name,
+                        collection.query,
+                        if (collection.createdAtMs > 0L) collection.createdAtMs else nowProvider()
+                    )
+                    if (saved != null) total++
+                }
+                refreshSmartCollectionsState()
+            }
             showBanner("Backup imported · ${backup.decisions.size} decisions")
         }
     }
@@ -1946,13 +2188,23 @@ class SiftViewModel(
     fun openShareOptions(item: MediaItem) {
         // Always show the share options sheet so privacy choices stay visible.
         clearPendingUndo()
-        _uiState.update { it.copy(pendingShareItem = item, pendingShareExif = null) }
+        val initialState = _uiState.value
+        _uiState.update {
+            it.copy(
+                pendingShareItem = item,
+                pendingShareExif = null,
+                pendingSharePrivacy = buildPrivacyReport(initialState, item, null)
+            )
+        }
         if (item.isVideo) return
         viewModelScope.launch {
             val exif = galleryDataSource.readExifDetails(item)
             _uiState.update { state ->
                 if (state.pendingShareItem?.id == item.id) {
-                    state.copy(pendingShareExif = exif)
+                    state.copy(
+                        pendingShareExif = exif,
+                        pendingSharePrivacy = buildPrivacyReport(state, item, exif)
+                    )
                 } else {
                     state
                 }
@@ -1961,7 +2213,9 @@ class SiftViewModel(
     }
 
     fun closeShareOptions() {
-        _uiState.update { it.copy(pendingShareItem = null, pendingShareExif = null) }
+        _uiState.update {
+            it.copy(pendingShareItem = null, pendingShareExif = null, pendingSharePrivacy = null)
+        }
     }
 
     fun saveSingleItemDirectToAlbum(item: MediaItem, rawAlbumName: String) {
@@ -2328,7 +2582,8 @@ class SiftViewModel(
         decisions: Map<Long, TriageDecision>,
         insights: Map<Long, MediaInsight>,
         digests: Map<Long, ExactDigest>,
-        screenshotFacts: Map<Long, ScreenshotFacts>
+        screenshotFacts: Map<Long, ScreenshotFacts>,
+        weeklyStats: WeeklyActivityStats? = null
     ): DerivedGallerySnapshot {
         val activeMedia = ArrayList<MediaItem>(allMedia.size)
         val stagedBin = mutableListOf<MediaItem>()
@@ -2376,13 +2631,20 @@ class SiftViewModel(
         }
 
         val now = nowProvider()
+        val settingsSnapshot = _uiState.value.settings
+        val activePreferenceProfile = if (settingsSnapshot.preferenceLearningEnabled) {
+            preferenceProfile
+        } else {
+            null
+        }
         val missions = MissionClassifier.buildMissions(
             items = activeMedia,
             insights = insights,
             decisions = decisions,
             similarClusters = clusters,
             nowMs = now,
-            zoneId = zoneId
+            zoneId = zoneId,
+            preferenceProfile = activePreferenceProfile
         )
         val months = MissionClassifier.buildMonthSummaries(
             items = activeMedia,
@@ -2431,6 +2693,30 @@ class SiftViewModel(
             factsByMediaId = screenshotFacts,
             now = today
         )
+        val timeMachine = GalleryTimeMachine.build(
+            items = activeMedia,
+            decisions = decisions,
+            snapshots = gallerySnapshots,
+            zoneId = zoneId,
+            nowMs = now
+        )
+        val radarReport = ClutterRadar.scan(
+            items = activeMedia,
+            insights = insights,
+            decisions = decisions,
+            isEnabled = settingsSnapshot.radarEnabled,
+            baselineAtMs = settingsSnapshot.radarBaselineAtMs,
+            nowMs = now
+        )
+        val wrappedRecap = GalleryWrapped.build(
+            items = activeMedia,
+            decisions = decisions,
+            insights = insights,
+            weeklyStats = weeklyStats ?: _uiState.value.weeklyStats,
+            protectedIds = protectedIds,
+            year = today.year,
+            zoneId = zoneId
+        )
 
         return DerivedGallerySnapshot(
             cleanupPlan = plan,
@@ -2445,6 +2731,9 @@ class SiftViewModel(
             favoriteItems = favorites,
             screenshotInbox = screenshotInbox,
             simulatorOptions = simulatorOptions,
+            timeMachine = timeMachine,
+            radarReport = radarReport,
+            wrappedRecap = wrappedRecap,
             totalPhotosCount = activeMedia.size,
             totalUnsortedCount = unsortedCount,
             totalKeptCount = keptCount,
@@ -2468,6 +2757,9 @@ class SiftViewModel(
         favoriteItems = snapshot.favoriteItems,
         screenshotInbox = snapshot.screenshotInbox,
         simulatorOptions = snapshot.simulatorOptions,
+        timeMachine = snapshot.timeMachine,
+        radarReport = snapshot.radarReport,
+        wrappedRecap = snapshot.wrappedRecap,
         totalPhotosCount = snapshot.totalPhotosCount,
         totalUnsortedCount = snapshot.totalUnsortedCount,
         totalKeptCount = snapshot.totalKeptCount,

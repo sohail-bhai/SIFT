@@ -47,5 +47,13 @@ data class UserSettings(
     val albumLastSavedUris: Map<String, String> = emptyMap(),
     val protectedFolders: Set<String> = emptySet(),
     /** Opt-in local Screenshot Intelligence index. Stores derived facts only, never RAW OCR or OTP digits. */
-    val screenshotIndexEnabled: Boolean = false
+    val screenshotIndexEnabled: Boolean = false,
+    /** Opt-in ordering preferences learned from local swipes. Off by default. */
+    val preferenceLearningEnabled: Boolean = false,
+    /** Learned preferences only use decisions after this time (reset button). */
+    val preferenceResetAtMs: Long = 0L,
+    /** Opt-in SIFT Radar new-clutter scan. Off by default. */
+    val radarEnabled: Boolean = false,
+    /** Radar baseline time: new means dated strictly after this moment. */
+    val radarBaselineAtMs: Long = 0L
 )

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — Release C/D completion on JVM and evaluation fixtures (2026-12-27, fourth continuation)
+
+### Added
+- **Personalized ordering (opt-in, off by default):** learns time-decayed folder and type weights from your local swipes and uses them only to order Quick Sprint suggestions (0–10 point bonus). Settings shows a plain summary and a Reset button; reset keeps swipe history. Never changes protection, decisions or plans. New `domain/PreferenceModel.kt`; DataStore keys `preference_learning_enabled`, `preference_reset_at_ms`.
+- **Video intelligence (metadata only):** flags for screen recordings, chat/download videos, 4K+, 100 MB+, 1 minute+, short clips and videos older than a year. Shown as “Video signals” in the details sheet. New `domain/VideoIntelligence.kt`; no file reads, no keyframes.
+- **Privacy Inspector (risk view):** plain LOW/MEDIUM/HIGH risk check in the details sheet and a risk line in the share sheet, built from EXIF GPS/camera flags, stored screenshot facts, chat copies, identical copy count and protection. Videos state that metadata is not checked. New `domain/PrivacyInspector.kt`; no pixel redaction export yet.
+- **Gallery Time Machine:** monthly growth from real photo dates (last 24 months: added count/bytes, cumulative totals, growth, busiest month, average) plus local monthly snapshots in new SQLite `gallery_snapshots` table (schema v7). Home card → `TimeMachineSheet`.
+- **SIFT Radar (opt-in, off by default):** reports new unsorted items and likely clutter since the last check (new screenshots, chat/download, blurry, large videos). Home card with “Mark seen”. Reports only, never bins. DataStore keys `radar_enabled`, `radar_baseline_at_ms`.
+- **Gallery Wrapped:** current-year recap from real items, decisions and weekly stats; protected and committed-trash items left out. Home “Wrapped” card → `WrappedSheet`; no image export yet.
+- **Backup v3:** adds smart collections (deduped, max 25) and the new preference/radar settings; v1 and v2 files still import.
+- **Reduced motion:** the screen transition uses a short fade only when system animations are off.
+- **Synthetic evaluation fixtures:** `ReleaseEEvaluationTest` covers screenshot category precision/recall, payment fact extraction and duplicate pair precision/recall on hand-written fixtures.
+- Tests: `ReleaseCDLogicTest` (10), `ReleaseEEvaluationTest` (3), 4 new ViewModel tests. Total 17 suites, 119 tests, 0 failures.
+
+### Changed
+- SQLite schema v7 adds `gallery_snapshots` (additive, non-destructive migration).
+- Quick Sprint accepts an optional learned ordering profile; mission building and deck filtering pass it only when the setting is on.
+- Docs corrected: weekly ring already had progressbar semantics, and reduced motion was already respected by hero/backdrop/empty-state art.
+
+### Known gaps
+- No device/emulator tests; new sheets, cards, settings section and privacy lines have never been viewed.
+- No video keyframes/trim, pixel-redaction export, radar notifications, Wrapped image export, storage forecasting, Baseline Profiles or signed release yet.
+
 ## Unreleased — Offline search and smart collections (2026-12-26, third continuation)
 
 ### Added

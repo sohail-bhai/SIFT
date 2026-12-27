@@ -87,6 +87,7 @@ import com.sohail.sift.data.model.TriageDecision
 import com.sohail.sift.ui.components.AmbientBackdrop
 import com.sohail.sift.ui.components.PhotoDetailSheet
 import com.sohail.sift.ui.components.buildAlbumCoverMap
+import com.sohail.sift.ui.components.isReducedMotionEnabled
 import com.sohail.sift.ui.components.SaveToAlbumSheet
 import com.sohail.sift.ui.components.ShareOptionsSheet
 import com.sohail.sift.ui.components.SiftSounds
@@ -100,7 +101,9 @@ import com.sohail.sift.ui.screens.SearchSheet
 import com.sohail.sift.ui.screens.SettingsSheet
 import com.sohail.sift.ui.screens.SimilarCompareScreen
 import com.sohail.sift.ui.screens.SwipeDeckScreen
+import com.sohail.sift.ui.screens.TimeMachineSheet
 import com.sohail.sift.ui.screens.VaultAndStatsScreen
+import com.sohail.sift.ui.screens.WrappedSheet
 import com.sohail.sift.ui.theme.SiftTheme
 import com.sohail.sift.ui.viewmodel.SiftTab
 import com.sohail.sift.ui.viewmodel.SiftUiEffect
@@ -175,6 +178,7 @@ fun SiftAppRoot(
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
+    val reduceMotion = isReducedMotionEnabled()
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -372,6 +376,12 @@ fun SiftAppRoot(
     BackHandler(enabled = !isLocked && state.isSearchOpen) {
         viewModel.setSearchOpen(false)
     }
+    BackHandler(enabled = !isLocked && state.isTimeMachineOpen) {
+        viewModel.setTimeMachineOpen(false)
+    }
+    BackHandler(enabled = !isLocked && state.isWrappedOpen) {
+        viewModel.setWrappedOpen(false)
+    }
 
     val deviceSecure = keyguardManager?.isDeviceSecure == true
     val inputEnabled = !isLocked &&
@@ -382,6 +392,8 @@ fun SiftAppRoot(
         !state.isAutopilotOpen &&
         !state.isScreenshotInboxOpen &&
         !state.isSearchOpen &&
+        !state.isTimeMachineOpen &&
+        !state.isWrappedOpen &&
         !state.isSavingToAlbum &&
         !state.isSimilarCompareOpen
 
@@ -447,11 +459,15 @@ fun SiftAppRoot(
                 AnimatedContent(
                     targetState = screenKey,
                     transitionSpec = {
-                        (
-                            fadeIn(tween(260)) +
-                                scaleIn(initialScale = 0.965f, animationSpec = tween(300)) +
-                                slideInVertically(tween(320)) { it / 26 }
-                            ) togetherWith fadeOut(tween(170))
+                        if (reduceMotion) {
+                            fadeIn(tween(120)) togetherWith fadeOut(tween(80))
+                        } else {
+                            (
+                                fadeIn(tween(260)) +
+                                    scaleIn(initialScale = 0.965f, animationSpec = tween(300)) +
+                                    slideInVertically(tween(320)) { it / 26 }
+                                ) togetherWith fadeOut(tween(170))
+                        }
                     },
                     label = "screenTransition",
                     modifier = Modifier
@@ -515,7 +531,10 @@ fun SiftAppRoot(
                                 },
                                 onOpenAutopilot = { viewModel.setAutopilotOpen(true) },
                                 onOpenScreenshotInbox = { viewModel.setScreenshotInboxOpen(true) },
-                                onOpenSearch = { viewModel.setSearchOpen(true) }
+                                onOpenSearch = { viewModel.setSearchOpen(true) },
+                                onOpenTimeMachine = { viewModel.setTimeMachineOpen(true) },
+                                onOpenWrapped = { viewModel.setWrappedOpen(true) },
+                                onDismissRadar = viewModel::dismissRadarReport
                             )
                         }
                         "bin" -> {
@@ -595,7 +614,8 @@ fun SiftAppRoot(
                 isProtected = detailItem.id in state.protectedIds,
                 onToggleProtect = {
                     viewModel.setMediaProtected(detailItem.id, detailItem.id !in state.protectedIds)
-                }
+                },
+                privacyReport = state.selectedDetailPrivacy
             )
         }
 
@@ -604,6 +624,7 @@ fun SiftAppRoot(
             ShareOptionsSheet(
                 item = shareItem,
                 exif = state.pendingShareExif,
+                privacyReport = state.pendingSharePrivacy,
                 onShareCleanCopy = {
                     viewModel.closeShareOptions()
                     uiScope.launch {
@@ -697,6 +718,20 @@ fun SiftAppRoot(
             )
         }
 
+        if (state.isTimeMachineOpen) {
+            TimeMachineSheet(
+                report = state.timeMachine,
+                onDismiss = { viewModel.setTimeMachineOpen(false) }
+            )
+        }
+
+        if (state.isWrappedOpen) {
+            WrappedSheet(
+                recap = state.wrappedRecap,
+                onDismiss = { viewModel.setWrappedOpen(false) }
+            )
+        }
+
         if (state.isSettingsOpen) {
             SettingsSheet(
                 settings = state.settings,
@@ -747,6 +782,10 @@ fun SiftAppRoot(
                 onResetSortingHistory = viewModel::resetSortingHistory,
                 onScreenshotIndexChanged = viewModel::updateScreenshotIndexEnabled,
                 onClearScreenshotIndex = viewModel::clearScreenshotIndex,
+                preferenceSummary = state.preferenceSummary,
+                onPreferenceLearningChanged = viewModel::updatePreferenceLearningEnabled,
+                onResetLearnedPreferences = viewModel::resetLearnedPreferences,
+                onRadarEnabledChanged = viewModel::updateRadarEnabled,
                 onDismiss = { viewModel.setSettingsOpen(false) }
             )
         }

@@ -41,6 +41,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -82,7 +83,10 @@ fun HomeHubScreen(
     modifier: Modifier = Modifier,
     onOpenAutopilot: () -> Unit = {},
     onOpenScreenshotInbox: () -> Unit = {},
-    onOpenSearch: () -> Unit = {}
+    onOpenSearch: () -> Unit = {},
+    onOpenTimeMachine: () -> Unit = {},
+    onOpenWrapped: () -> Unit = {},
+    onDismissRadar: () -> Unit = {}
 ) {
     val quickSprint = state.missions.firstOrNull { it.type == MissionType.QUICK_SPRINT }
     val allUnsorted = state.missions.firstOrNull { it.type == MissionType.ALL_UNSORTED }
@@ -350,6 +354,125 @@ fun HomeHubScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.secondary
                     )
+                }
+            }
+        }
+
+        if (state.settings.radarEnabled) {
+            item {
+                val radar = state.radarReport
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SIFT Radar",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = when {
+                                        !radar.isBaselineSet -> "Baseline set. New items will show here."
+                                        radar.newCount == 0 -> "No new unsorted items since last check."
+                                        radar.clutterCount == 0 -> "${radar.newCount} new items · ${Formatters.formatBytes(radar.newBytes)} new"
+                                        else -> "${radar.newCount} new items · ${radar.clutterCount} look like clutter (${Formatters.formatBytes(radar.clutterBytes)})"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (radar.isBaselineSet && radar.buckets.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = radar.buckets.joinToString(" · ") { "${it.label}: ${it.count}" },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (radar.isBaselineSet && radar.hasNews) {
+                                TextButton(onClick = onDismissRadar) {
+                                    Text("Mark seen")
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Reports only. Nothing is binned automatically.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    onClick = onOpenTimeMachine,
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Text(
+                            text = "Time Machine",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (state.timeMachine.isEmpty) {
+                                "Monthly growth from photo dates"
+                            } else {
+                                "${state.timeMachine.months.size} months · ${Formatters.formatBytes(state.timeMachine.busiestMonth?.addedBytes ?: 0L)} top month"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onOpenWrapped,
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Text(
+                            text = "Wrapped",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (state.wrappedRecap.isEmpty) {
+                                "Your local recap"
+                            } else {
+                                "${state.wrappedRecap.year} · ${state.wrappedRecap.keptCount} kept"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

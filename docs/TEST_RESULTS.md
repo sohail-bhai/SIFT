@@ -1,10 +1,10 @@
 # Sift — Test Results
 
-## Final run — 2026-12-26 (third continuation: offline search + smart collections)
+## Final run — 2026-12-27 (fourth continuation: Release C completion, Release D on JVM, Release E fixtures)
 
 Environment: Windows, JDK 25.0.1, Gradle wrapper 9.4.1, no device/emulator.
 
-Command (run in background with log, exit code 0):
+Command (run in background with log, exit code 0, 2 m 51 s):
 ```
 ./gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain
 ```
@@ -12,7 +12,7 @@ Command (run in background with log, exit code 0):
 | Check | Result |
 |---|---|
 | `compileDebugKotlin` | Passed |
-| `testDebugUnitTest` | **Passed — 15 suites, 102 tests, 0 failures, 0 errors, 0 skipped** |
+| `testDebugUnitTest` | **Passed — 17 suites, 119 tests, 0 failures, 0 errors, 0 skipped** |
 | `lintDebug` | **Passed — 0 errors, 22 warnings (dependency version notices only), 1 hint** |
 | `assembleDebug` | Passed (4 ABI splits) |
 | `assembleDebugAndroidTest` | Passed (compile/package only; not executed) |
@@ -32,35 +32,45 @@ APK sizes were not re-measured this run.
 | `ExactDuplicateFinderTest` | 8 | 0 |
 | `FollowUpsLogicTest` | 9 | 0 |
 | `FormattersTest` | 3 | 0 |
-| `GallerySearchTest` (new) | 8 | 0 |
+| `GallerySearchTest` | 8 | 0 |
 | `NewFeaturesLogicTest` | 8 | 0 |
 | `PerformanceFixtureTest` | 1 | 0 |
+| `ReleaseCDLogicTest` (new) | 10 | 0 |
+| `ReleaseEEvaluationTest` (new) | 3 | 0 |
 | `ScreenshotExtractorTest` | 7 | 0 |
 | `StorageAutopilotTest` | 6 | 0 |
 | `TriageSessionEngineTest` | 6 | 0 |
-| `SiftViewModelTest` (+3 new) | 24 | 0 |
-| **Total** | **102** | **0** |
+| `SiftViewModelTest` (+4 new) | 28 | 0 |
+| **Total** | **119** | **0** |
 
 ### New test coverage in this phase
 
-- **GallerySearchTest (8):**
-  - Parser relative dates: `last month` / `this month` (calendar), `last week` / `this week` (Monday-based), `last 7 days`, `today`, `yesterday`, `last year`; size (`over 5 mb`, `under 1 mb`, `above 1.5 gb`), duration (`longer than 1 min`, `under 30 seconds`), kind (photo/video/screenshot), descriptions/chips.
-  - Parser absolute dates: `before dec 2024`, `in 2025`, `after 2024`, `since dec 2024`, ISO date `on 2025-03-01`, day-month-year `before 5 dec 2024`, combined `photos in 2025 before dec 2025`; categories and quality/decision keywords.
-  - Parser key/value and text: `folder:"WhatsApp Images"`, `in folder Camera`, `camera:"Google Pixel"`, quoted phrase, `largest/oldest/newest first`, bare `may` stays text, empty query detection.
-  - Engine text: facts (merchant `swiggy`, URL path, reference code `utr123456`), file name `beach`, screenshots kind, folder filter, no-match returns empty, empty query returns nothing.
-  - Engine filters: kind, strict size and duration limits, before/after/in year, on-this-day (same month/day, earlier year only), heavy files, under-size in month.
-  - Engine filters: screenshot categories (receipt/OTP/notes), blurry, duplicates (exact groups), similar (cluster members), kept/favorites/binned/unsorted counts, camera map (and empty map yields none).
-  - Engine combos: AND across filters, newest default order, largest-first order with ties, oldest-first, committed-trash exclusion.
-  - Empty query safety and chip output.
-- **SiftViewModelTest (3 new):**
-  - Search flow: open search → `blurry photos over 5 mb` returns the blurry 8 MB photo with chips → save collection with name → count is 1 → duplicate save rejected → empty query rejected → `last month` returns November photo → reopen saved collection restores query and result → delete removes collection and counts.
-  - Camera search: `camera:pixel` returns the Pixel item, `camera:samsung` the Samsung item, `camera:iphone` nothing; EXIF read exactly once per candidate (3 reads total, no re-reads), `searchIsCheckingCamera` false at the end.
-  - Search deck: `photos` excludes the video; `openSearchResultsInDeck` closes the sheet, opens the deck with `MissionType.SEARCH_RESULTS` and the exact result IDs; no decisions made automatically; swipe works; video not in deck; `closeFocusedStudio` closes.
-- Earlier phases (unchanged): exact duplicates, screenshot inbox/extractor, best shot, simulator/saved plans, backup v1/v2, weekly stats, album-save deck lock, verified-copy revalidation, 4,000-item synthetic fixture.
+- **ReleaseCDLogicTest (10):**
+  - Preference model: fewer than 5 signals yields an empty profile; kept-only folders get no positive weight; normalization to 1.0; summary text; old signals decay (60-day-old folder weight below 0.1); categories (video, OTP screenshot, chat, camera); 10-point bonus cap; Quick Sprint order unchanged without a profile, reordered with one.
+  - Video intelligence: screen recording, 4K, heavy, long, old, chat and short-clip flags; photos yield empty facts.
+  - Privacy Inspector: HIGH for GPS or OTP flag; MEDIUM for links/payments/chat copy with finding titles and summary; LOW for camera-model-only and empty signals; video note present.
+  - Gallery Time Machine: monthly added counts/bytes, growth (including negative month), cumulative totals, current-month flag, busiest month, average, total bytes; snapshot merge/replace, `hasSameSnapshot`, snapshot count/first month, malformed month key, empty input; note wording.
+  - Clutter Radar: disabled, unset baseline, new-only unsorted filtering (old, future and decided items excluded), new/clutter byte totals, bucket order, newest timestamp.
+  - Gallery Wrapped: year filter, protected and committed-trash exclusion, kept/favorite/binned counts, sorted bytes, top folder, busiest month, weekly stats, highlights, empty recap.
+- **ReleaseEEvaluationTest (3):**
+  - Six hand-written screenshot texts across OTP / receipt / notes / meme: per-class precision and recall = 1.0 and full accuracy.
+  - Payment fixture extraction: merchant `Amazon`, amount `₹1299`, reference code, ISO date, encoded facts without OTP flag.
+  - Seven synthetic items with known digests: two groups, pairwise duplicate precision and recall = 1.0. Fixture-only proof of logic, not real-world accuracy.
+- **SiftViewModelTest (4 new, 28 total):**
+  - Learned ordering: empty while disabled; after 5 bin swipes in folder “Chats” enabling the setting produces weights with “Chats” and a summary; reset clears the profile and summary while keeping the log.
+  - Radar: disabled by default; enabling sets a baseline with no news; a new screenshot after the baseline yields 1 new/clutter item with a “New screenshots” bucket; “Mark seen” clears the report.
+  - Privacy in details: GPS EXIF photo reports HIGH risk with a GPS finding; screenshot with stored link + merchant facts reports MEDIUM with link and payment findings; closing clears the report.
+  - Backup v3: saved smart collection appears in the exported JSON (version 3), deleting it empties the list, importing the JSON restores name and query.
+- **FollowUpsLogicTest (updated):** backup round-trip now checks version 3, new settings (preference learning/reset, radar enabled/baseline) and smart collections; v1 import still checked.
+- Earlier suites unchanged: search/smart collections, exact duplicates, screenshot inbox/extractor, best shot, simulator/saved plans, backup v1/v2, weekly stats, album-save deck lock, verified-copy revalidation, 4,000-item synthetic fixture.
 
 ### Merged manifest
 
-No manifest change in this phase. `INTERNET` and `ACCESS_NETWORK_STATE` remain removed (`tools:node="remove"`), verified by the CI step and previous merged-manifest inspection.
+No manifest change in this phase. `INTERNET` and `ACCESS_NETWORK_STATE` remain removed (`tools:node="remove"`).
+
+## Previous run — 2026-12-26 (third continuation)
+
+15 suites, 102 tests, 0 failures; lint 0 errors, 22 warnings, 1 hint; all build tasks passed.
 
 ## Previous run — 2026-12-26 (second continuation)
 
@@ -77,6 +87,6 @@ No manifest change in this phase. `INTERNET` and `ACCESS_NETWORK_STATE` remain r
 ## Not run (blocked)
 
 - `connectedDebugAndroidTest` / instrumented Compose tests: no emulator or device.
-- Manual device tests: Search sheet UI/IME/back, camera EXIF scan timing on large libraries, all earlier sheets, lock first frame, TalkBack, trash/restore, partial access, share/remux, OCR fixtures, real-file digest reads, voice, sensors, widget, album copy.
+- Manual device tests: Time Machine/Wrapped sheets, Home cards (Radar/Time Machine/Wrapped), Settings personalization + radar section, details Privacy check, Video signals row, share privacy line, all earlier sheets, lock first frame, TalkBack, trash/restore, partial access, share/remux, OCR fixtures, real-file digest reads, voice, sensors, widget, album copy.
 - Macrobenchmarks / Baseline Profiles: no device.
-- ML quality evaluation dataset (OCR confusion matrix, duplicate precision/recall): not built.
+- Real-world ML evaluation (synthetic fixtures exist; real evaluation set not built).

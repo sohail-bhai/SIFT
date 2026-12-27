@@ -80,7 +80,11 @@ fun SettingsSheet(
     onImportBackup: () -> Unit = {},
     onScreenshotIndexChanged: (Boolean) -> Unit = {},
     onClearScreenshotIndex: () -> Unit = {},
-    deviceSecure: Boolean = true
+    deviceSecure: Boolean = true,
+    preferenceSummary: String = "",
+    onPreferenceLearningChanged: (Boolean) -> Unit = {},
+    onResetLearnedPreferences: () -> Unit = {},
+    onRadarEnabledChanged: (Boolean) -> Unit = {}
 ) {
     var confirmReset by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -98,6 +102,10 @@ fun SettingsSheet(
         "Shake to shuffle", "Voice swipe", "Autoplay videos", "filmstrip"
     )
     val showGoal = matches("Weekly sorting goal", "weekly goal", "photos", "25", "50", "100", "200")
+    val showPersonalization = matches(
+        "Personalized ordering", "preference", "learned", "ordering", "reset learned",
+        "SIFT Radar", "radar", "new clutter"
+    )
     val showBackup = matches("Backup & restore", "backup", "export", "import", "file")
     val showTheme = matches(
         "Theme & studio", "Theme skins", "Darkroom", "Film Lab", "Neon Arcade", "Paper Studio",
@@ -105,7 +113,7 @@ fun SettingsSheet(
     )
     val showCorners = matches("Quick-flick corners", "corner", "Top-left", "Top-right", "flick", "Off")
     val showSharing = matches("Sharing", "Strip GPS & EXIF when sharing", "metadata", "EXIF", "GPS")
-    val anyVisible = showSecurity || showFeel || showGoal || showBackup || showTheme || showCorners || showSharing
+    val anyVisible = showSecurity || showFeel || showGoal || showPersonalization || showBackup || showTheme || showCorners || showSharing
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -309,6 +317,42 @@ fun SettingsSheet(
                             )
                         )
                     }
+                }
+            }
+
+            if (showPersonalization) {
+                if (matches("Personalized ordering", "preference", "learned", "ordering", "reset learned")) {
+                    SectionHeader("Personalized ordering (optional)")
+                    SettingsSwitchRow(
+                        title = "Personalized ordering",
+                        subtitle = "Learns from your swipes on this phone only. Used only to order Quick Sprint suggestions. Never changes protection or plans.",
+                        checked = settings.preferenceLearningEnabled,
+                        onCheckedChange = onPreferenceLearningChanged
+                    )
+                    if (settings.preferenceLearningEnabled) {
+                        Text(
+                            text = preferenceSummary.ifBlank { "Not enough swipes yet to learn ordering preferences." },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = onResetLearnedPreferences,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Reset learned preferences")
+                        }
+                    }
+                }
+                if (matches("SIFT Radar", "radar", "new clutter")) {
+                    SectionHeader("SIFT Radar")
+                    SettingsSwitchRow(
+                        title = "SIFT Radar (optional)",
+                        subtitle = "Reports new items and likely clutter since your last check. Reports only. Never bins anything.",
+                        checked = settings.radarEnabled,
+                        onCheckedChange = onRadarEnabledChanged
+                    )
                 }
             }
 

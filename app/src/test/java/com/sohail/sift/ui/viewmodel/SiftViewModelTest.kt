@@ -23,6 +23,8 @@ import com.sohail.sift.data.model.UserSettings
 import com.sohail.sift.domain.CleanupCategory
 import com.sohail.sift.domain.DecisionLogEntry
 import com.sohail.sift.domain.ExactDigest
+import com.sohail.sift.domain.GallerySnapshotRecord
+import com.sohail.sift.domain.PrivacyRisk
 import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.domain.ScreenshotFacts
 import com.sohail.sift.domain.ScreenshotInboxSection
@@ -998,7 +1000,7 @@ class SiftViewModelTest {
         advanceUntilIdle()
 
         val json = viewModel.buildBackupJson()
-        assertTrue(json.contains("\"version\": 2"))
+        assertTrue(json.contains("\"version\": 3"))
         assertTrue(json.contains("\"protectedIds\": [1301]"))
         assertTrue(json.contains("\"protectedFolders\""))
         assertTrue(json.contains("\"Camera\""))
@@ -1288,6 +1290,178 @@ class SiftViewModelTest {
         assertFalse(viewModel.uiState.value.isSwipeDeckOpen)
     }
 
+    @Test
+    fun `learned ordering uses recent swipes only when enabled and reset clears it`() = runTest {
+        val now = utcNoon("2026-12-26")
+        val items = (31..35).map { id ->
+            media(id.toLong(), "chat_$id.jpg", "Chats", 1_000_000L, dateTakenMs = now - id * 1_000L)
+        }
+        val store = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = FakeGalleryDataSource(items.toMutableList()),
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        // Off by default: no profile yet.
+        assertTrue(viewModel.uiState.value.preferenceProfile.isEmpty)
+
+        val all = viewModel.uiState.value.missions.first { it.type == MissionType.ALL_UNSORTED }
+        viewModel.openMission(all)
+        advanceUntilIdle()
+        repeat(5) { viewModel.swipeCurrent(TriageDecision.STAGED_BIN) }
+        advanceUntilIdle()
+        // Still disabled, so no learned weights are used.
+        assertTrue(viewModel.uiState.value.preferenceProfile.isEmpty)
+
+        viewModel.updatePreferenceLearningEnabled(true)
+        advanceUntilIdle()
+        val profile = viewModel.uiState.value.preferenceProfile
+        assertFalse(profile.isEmpty)
+        assertTrue(profile.folderWeights.containsKey("Chats"))
+        assertTrue(viewModel.uiState.value.preferenceSummary.contains("Chats"))
+
+        viewModel.resetLearnedPreferences()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.preferenceProfile.isEmpty)
+        assertTrue(viewModel.uiState.value.preferenceSummary.contains("Not enough swipes"))
+    }
+
+    @Test
+    fun `radar reports new unsorted clutter after baseline and mark seen clears it`() = runTest {
+        val start = utcNoon("2026-12-26")
+        var clock = start
+        val old = media(40L, "old.jpg", "Camera", 1_000_000L, dateTakenMs = start - 30_000L)
+        val gallery = FakeGalleryDataSource(mutableListOf(old))
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = FakeTriageStore(),
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { clock },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.radarReport.isEnabled)
+
+        viewModel.updateRadarEnabled(true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.radarReport.isEnabled)
+        assertTrue(viewModel.uiState.value.radarReport.isBaselineSet)
+        assertEquals(0, viewModel.uiState.value.radarReport.newCount)
+
+        // A new screenshot arrives after the baseline.
+        clock = start + 10_000L
+        gallery.items.add(
+            media(41L, "Screenshot_9.png", "Screenshots", 500_000L, dateTakenMs = start + 5_000L)
+        )
+        viewModel.refreshLibrary()
+        advanceUntilIdle()
+        val report = viewModel.uiState.value.radarReport
+        assertEquals(1, report.newCount)
+        assertEquals(1, report.clutterCount)
+        assertEquals(listOf("New screenshots"), report.buckets.map { it.label })
+
+        viewModel.dismissRadarReport()
+        advanceUntilIdle()
+        assertEquals(0, viewModel.uiState.value.radarReport.newCount)
+    }
+
+    @Test
+    fun `privacy check reports GPS and screenshot facts in details`() = runTest {
+        val now = utcNoon("2026-12-26")
+        val gpsPhoto = media(51L, "IMG_1.jpg", "Camera", 2_000_000L, dateTakenMs = now)
+        val linkShot = media(52L, "Screenshot_2.png", "Screenshots", 300_000L, dateTakenMs = now)
+        val gallery = FakeGalleryDataSource(mutableListOf(gpsPhoto, linkShot))
+        gallery.exifById[51L] = MediaExifDetails(
+            cameraModel = "Pixel 8",
+            aperture = null,
+            shutterSpeed = null,
+            iso = null,
+            focalLength = null,
+            hasLocationTag = true
+        )
+        val store = FakeTriageStore()
+        store.facts[52L] = ScreenshotFacts(urls = listOf("https://example.com/order"), merchant = "Shop")
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+
+        viewModel.openDetailsFor(gpsPhoto)
+        advanceUntilIdle()
+        val photoReport = viewModel.uiState.value.selectedDetailPrivacy
+        assertEquals(PrivacyRisk.HIGH, photoReport?.risk)
+        assertTrue(photoReport!!.findings.any { it.title.contains("GPS") })
+
+        viewModel.closeDetails()
+        assertNull(viewModel.uiState.value.selectedDetailPrivacy)
+        viewModel.openDetailsFor(linkShot)
+        advanceUntilIdle()
+        val shotReport = viewModel.uiState.value.selectedDetailPrivacy
+        assertEquals(PrivacyRisk.MEDIUM, shotReport?.risk)
+        assertTrue(shotReport!!.findings.any { it.title.contains("link") })
+        assertTrue(shotReport.findings.any { it.title.contains("Payment") })
+    }
+
+    @Test
+    fun `backup v3 saves smart collections and import restores them`() = runTest {
+        val now = utcNoon("2026-12-26")
+        val items = mutableListOf(media(61L, "beach.jpg", "Camera", 2_000_000L, dateTakenMs = now))
+        val store = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = FakeGalleryDataSource(items),
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.setSearchOpen(true)
+        advanceUntilIdle()
+        viewModel.updateSearchQuery("beach")
+        advanceUntilIdle()
+        viewModel.saveCurrentSearchAsCollection("Beach days")
+        advanceUntilIdle()
+        val saved = viewModel.uiState.value.smartCollections.single()
+
+        val json = viewModel.buildBackupJson()
+        assertTrue(json.contains("\"version\": 3"))
+        assertTrue(json.contains("Beach days"))
+
+        viewModel.deleteSmartCollection(saved.id)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.smartCollections.isEmpty())
+
+        viewModel.importBackup(json)
+        advanceUntilIdle()
+        val restored = viewModel.uiState.value.smartCollections
+        assertEquals(1, restored.size)
+        assertEquals("Beach days", restored.single().name)
+        assertEquals("beach", restored.single().query)
+    }
+
     private fun utcNoon(date: String): Long =
         java.time.LocalDate.parse(date).atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli() + 43_200_000L
 
@@ -1323,12 +1497,14 @@ class SiftViewModelTest {
         var saveGate: CompletableDeferred<Unit>? = null
         val exactShaById = mutableMapOf<Long, String>()
         val cameraByMediaId = mutableMapOf<Long, String>()
+        val exifById = mutableMapOf<Long, MediaExifDetails>()
         var exifReadCount = 0
         override suspend fun readExactDigest(item: MediaItem): String? = exactShaById[item.id]
         override suspend fun loadGalleryMedia(): List<MediaItem> = items.toList()
         override suspend fun loadPhoneTrashMedia(): List<MediaItem> = emptyList()
         override suspend fun readExifDetails(item: MediaItem): MediaExifDetails? {
             exifReadCount++
+            exifById[item.id]?.let { return it }
             val camera = cameraByMediaId[item.id] ?: return null
             return MediaExifDetails(
                 cameraModel = camera,
@@ -1383,6 +1559,7 @@ class SiftViewModelTest {
         private var nextPlanId = 1L
         private val smartCollections = mutableListOf<SmartCollection>()
         private var nextCollectionId = 1L
+        private val snapshots = mutableMapOf<String, GallerySnapshotRecord>()
         private val insights = mutableMapOf<Long, MediaInsight>()
 
         override suspend fun getAllDecisions(): Map<Long, TriageDecision> = decisions.toMap()
@@ -1496,6 +1673,13 @@ class SiftViewModelTest {
             smartCollections.removeAll { it.id == id }
         }
 
+        override suspend fun getGallerySnapshots(): List<GallerySnapshotRecord> =
+            snapshots.values.sortedBy { it.monthKey }
+
+        override suspend fun upsertGallerySnapshot(record: GallerySnapshotRecord) {
+            snapshots[record.monthKey] = record
+        }
+
         override suspend fun pruneInsights(validIds: Set<Long>) {
             insights.keys.retainAll(validIds)
         }
@@ -1540,6 +1724,18 @@ class SiftViewModelTest {
         }
         override suspend fun setScreenshotIndexEnabled(enabled: Boolean) {
             flow.value = flow.value.copy(screenshotIndexEnabled = enabled)
+        }
+        override suspend fun setPreferenceLearningEnabled(enabled: Boolean) {
+            flow.value = flow.value.copy(preferenceLearningEnabled = enabled)
+        }
+        override suspend fun setPreferenceResetAtMs(timestampMs: Long) {
+            flow.value = flow.value.copy(preferenceResetAtMs = timestampMs)
+        }
+        override suspend fun setRadarEnabled(enabled: Boolean) {
+            flow.value = flow.value.copy(radarEnabled = enabled)
+        }
+        override suspend fun setRadarBaselineAtMs(timestampMs: Long) {
+            flow.value = flow.value.copy(radarBaselineAtMs = timestampMs)
         }
         override suspend fun replaceAllSettings(settings: UserSettings) {
             flow.value = settings

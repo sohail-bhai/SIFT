@@ -13,6 +13,8 @@ import com.sohail.sift.data.model.ScreenshotCategory
 import com.sohail.sift.data.model.StorageBreakdown
 import com.sohail.sift.data.model.TriageDecision
 import com.sohail.sift.domain.Formatters
+import com.sohail.sift.domain.PreferenceModel
+import com.sohail.sift.domain.PreferenceProfile
 import java.time.Instant
 import java.time.ZoneId
 import java.util.PriorityQueue
@@ -187,7 +189,8 @@ object MissionClassifier {
         decisions: Map<Long, TriageDecision>,
         similarClusters: List<SimilarCluster>,
         nowMs: Long,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        preferenceProfile: PreferenceProfile? = null
     ): List<CleanupMission> {
         val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
         val todayMonth = today.monthValue
@@ -309,7 +312,8 @@ object MissionClassifier {
                 if (roulettePreviews.size < PREVIEW_LIMIT) roulettePreviews.add(item.uriString)
             }
 
-            offerSprintCandidate(sprintQueue, ScoredItem(item, sprintScore(blurry, receipt, screenshot, sentOrFwd, chat, heavy)))
+            val prefBonus = PreferenceModel.sprintBonus(item, insight, preferenceProfile)
+            offerSprintCandidate(sprintQueue, ScoredItem(item, sprintScore(blurry, receipt, screenshot, sentOrFwd, chat, heavy) + prefBonus))
         }
 
         val quickSprintItems = drainSprintQueue(sprintQueue)
@@ -450,7 +454,8 @@ object MissionClassifier {
         decisions: Map<Long, TriageDecision>,
         similarClusters: List<SimilarCluster>,
         nowMs: Long,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        preferenceProfile: PreferenceProfile? = null
     ): List<MediaItem> {
         if (mission.type == MissionType.MAYBE_LATER) {
             return items.filter { decisions[it.id] == TriageDecision.MAYBE }
@@ -458,7 +463,7 @@ object MissionClassifier {
 
         val unsorted = items.filter { decisions[it.id] == null }
         return when (mission.type) {
-            MissionType.QUICK_SPRINT -> selectQuickSprint(unsorted, insights, similarClusters)
+            MissionType.QUICK_SPRINT -> selectQuickSprint(unsorted, insights, similarClusters, preferenceProfile)
             MissionType.OTP_CODES -> unsorted.filter { isDisposableOtp(it, insights[it.id]) }
             MissionType.SENT_AND_FORWARDS -> {
                 val forwardDupIds = PerceptualHash.collectForwardDuplicateIds(similarClusters)
@@ -642,7 +647,8 @@ object MissionClassifier {
     private fun selectQuickSprint(
         unsorted: List<MediaItem>,
         insights: Map<Long, MediaInsight>,
-        similarClusters: List<SimilarCluster>
+        similarClusters: List<SimilarCluster>,
+        preferenceProfile: PreferenceProfile? = null
     ): List<MediaItem> {
         val queue = PriorityQueue<ScoredItem>(QUICK_SPRINT_LIMIT + 1, worstFirstComparator)
         val forwardDupIds = PerceptualHash.collectForwardDuplicateIds(similarClusters)
@@ -661,7 +667,8 @@ object MissionClassifier {
             }
             val receipt = isDisposableOtp(item, insight)
             val sentOrFwd = isSentOrForward(item, forwardDupIds)
-            val score = sprintScore(blurry, receipt, screenshot, sentOrFwd, chat, heavy)
+            val score = sprintScore(blurry, receipt, screenshot, sentOrFwd, chat, heavy) +
+                PreferenceModel.sprintBonus(item, insight, preferenceProfile)
             offerSprintCandidate(queue, ScoredItem(item, score))
         }
         return drainSprintQueue(queue)

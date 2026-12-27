@@ -4,22 +4,31 @@ You are continuing development of Sift (offline Android gallery manager, package
 
 ## Current state
 
-- Last verified: `./gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain` → see `docs/TEST_RESULTS.md` (15 suites, 102 tests, 0 failures; lint 0 errors, 22 warnings, 1 hint).
-- Schema v6. Offline deterministic search + saved smart collections are done (JVM-tested, device UI never viewed):
-  - `domain/GallerySearch.kt`: `SearchQueryParser` (dates: relative periods/last N/today/yesterday/on this day/years/months/ISO/before/after/since; type; size; duration; folder; screenshot category; quality blurry/duplicate/similar/heavy; decisions unsorted/kept/favorite/binned; camera; sort; quoted phrases), `GallerySearchEngine.search` (uses MediaItem + MediaInsight + ScreenshotFacts + clusters + exact groups + optional camera map; no raw OCR text), `SmartCollection`.
-  - `SiftViewModel`: search state/actions (`setSearchOpen`, `updateSearchQuery`, `openSmartCollection`, `saveCurrentSearchAsCollection`, `deleteSmartCollection`, `openSearchResultsInDeck` with `MissionType.SEARCH_RESULTS`), smart collection counts, on-demand EXIF camera reads (cached per library load).
-  - `ui/screens/SearchSheet.kt`, Home search icon, `MainActivity` wiring and back handling; SQLite `smart_collections` table (v6).
-- Earlier milestones: exact SHA-256 duplicates, Screenshot inbox (opt-in facts), Cleanup Simulator + saved plans, Best Shot ranking, backup v2, analysis versioning/cache pruning, `FLAG_SECURE` in `onCreate`, deck lock during album save.
+- Last verified: `./gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain` → see `docs/TEST_RESULTS.md` (17 suites, 119 tests, 0 failures; lint 0 errors, 22 warnings, 1 hint).
+- Schema v7 (`gallery_snapshots`). Backup v3 (smart collections + new settings). All JVM-buildable roadmap items below are done; the rest needs a device or owner action.
+- Release C on JVM: deterministic search + smart collections (v6), optional learned ordering (`PreferenceModel`), video metadata flags (`VideoIntelligence`), privacy risk view (`PrivacyInspector`).
+- Release D on JVM: Gallery Time Machine (`GalleryTimeMachine` + snapshots + `TimeMachineSheet`), SIFT Radar (`ClutterRadar` + opt-in settings + Home card), Gallery Wrapped (`GalleryWrapped` + `WrappedSheet`), reduced-motion-aware screen transition; weekly ring semantics verified in code.
+- Release E on JVM: synthetic evaluation fixtures (`ReleaseEEvaluationTest`: screenshot category precision/recall, fact extraction, duplicate precision/recall).
 
 ## Exact next tasks (in order, pick highest value)
 
-1. **Preference learning (Release C, optional; must be viewable, resettable and disable-able).** Pure time-decayed folder/category/bucket preference model used only to order review suggestions (Quick Sprint / mission ordering); never bypasses protection or decisions; off by default; DataStore flag; settings UI + reset; JVM tests.
-2. **Video intelligence (Release C).** Metadata-based classifier (size, duration, screen recording, chat video, 4K/heavy flags) with tests. Keyframe sampling/trim export need MediaMetadataRetriever/MediaMuxer and a device — keep as documented device-pending or skip honestly.
-3. **Privacy Inspector (Release C).** Combine EXIF GPS, screenshot facts (links, OTP flag), chat copies into a per-item risk view in share/details. Pixel redaction export needs bitmap drawing + MediaStore write and a device; implement only if it can be honest and tested, else document.
-4. **Release D items:** Gallery Time Machine monthly growth (pure, from MediaStore dates) + local snapshots; SIFT Radar opt-in new-clutter detection (pure + DataStore; notifications need device); Gallery Wrapped recap (pure stats + Compose; image export needs device); design tokens/reduced motion; accessibility pass (weekly ring semantics, TalkBack labels, large fonts, landscape/tablet); Baseline Profiles/Macrobenchmark when a device exists.
-5. **Release E:** synthetic OCR + duplicate evaluation fixtures (image files), confusion matrix and precision/recall; device validation matrix; signed release with owner keystore; Play submission using `docs/PLAY_LISTING_DRAFT.md`, `docs/DATA_SAFETY_DRAFT.md`, `docs/RELEASE_CHECKLIST.md`.
-6. **Device verification (blocked):** all UI sheets (Search, Autopilot, Screenshot inbox, Settings), lock first frame, MediaStore trash/restore, real-file digest read/revalidation, OCR + facts indexing, on-demand EXIF camera search timing, album-save lock, 4K share remux, voice, sensors, widget.
-7. **Possible follow-ups for search (only if the owner asks):** include smart collections in backup/restore (would be backup v3), search raw text of indexed facts improvements, or preferences ordering.
+1. **Device verification (blocked, highest value once hardware exists).** Install the debug build on a synthetic fixture gallery (never personal photos) and check:
+   - Home cards and sheets: Time Machine, Wrapped, Radar card ("Mark seen"), Settings → Personalized ordering + Reset + SIFT Radar, details "Privacy check" + "Video signals", share privacy line, Search sheet, Autopilot, Screenshot inbox.
+   - First frame `FLAG_SECURE`, app lock delays, Back handling and input gate for new sheets.
+   - MediaStore trash/restore/delete, real-file digest reads + revalidation, OCR + facts indexing, camera EXIF scan timing, album-save lock, 4K share remux, voice, sensors, widget.
+   - TalkBack pass (weekly ring, new cards), large fonts, landscape/tablet layouts, reduced-motion (system animation scale 0).
+2. **Performance measurement (blocked on device).** Baseline Profiles + Macrobenchmark; synthetic fixture galleries 100 / 1,000 / 10,000 / 50,000; record derived-snapshot time (now also builds Time Machine, Radar, Wrapped, preference ordering), search/collection counts, EXIF camera scan.
+3. **Owner actions (blocked).**
+   - Provide `keystore.properties` for a signed release; run `docs/RELEASE_CHECKLIST.md`.
+   - Review and complete `docs/PLAY_LISTING_DRAFT.md`, `docs/DATA_SAFETY_DRAFT.md`, `PRIVACY.md`; submit to Play closed test.
+   - Decide whether to install SDK 37 / Kotlin 2.5 to adopt newer AndroidX versions.
+4. **Optional future code work (only if the owner asks).**
+   - Video keyframes + trim export (MediaMetadataRetriever/MediaMuxer, device tests required).
+   - Pixel-redaction privacy export (bitmap draw + MediaStore write, device tests required; must stay honest).
+   - Radar notifications (opt-in channel; device).
+   - Wrapped image export (bitmap/Compose capture; device).
+   - Semantic embeddings only with a small, clearly licensed, validated offline model; otherwise keep it documented as unavailable.
+   - Real-world ML evaluation set (synthetic fixtures are in place); Android `IS_FAVORITE` import; Compare synchronized zoom.
 
 ## Commands
 
@@ -34,6 +43,7 @@ Note: the full check set can take >2 minutes; run it in the background to a log 
 
 - Update `docs/PROJECT_STATE.md`, `TEST_RESULTS.md`, `KNOWN_ISSUES.md`, `DECISION_LOG.md`, `NEXT_TASK.md` after meaningful milestones.
 - Never fake ML, never report estimates as verified reclaimed storage, never trash automatically, keep protection enforced in both planning and execution/review.
+- Learned ordering must stay off by default, viewable, resettable and ordering-only (never bypass protection or decisions).
 - No destructive DB migrations; add tables/columns with defaults and tests.
-- Search/index data stays on the device; never store raw OCR text or OTP digits; smart collections stay local.
+- Search/index data stays on the device; never store raw OCR text or OTP digits; smart collections stay local; radar and preference data stay local.
 - Do not commit/keep secrets; `keystore.properties`, `.jks`, `local.properties`, build outputs are gitignored.

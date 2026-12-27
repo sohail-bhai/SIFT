@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.sohail.sift.data.model.AppLockDelay
@@ -46,6 +47,10 @@ interface SettingsRepository {
     suspend fun replaceAllSettings(settings: UserSettings) {}
     suspend fun setProtectedFolders(folders: Set<String>) {}
     suspend fun setScreenshotIndexEnabled(enabled: Boolean) {}
+    suspend fun setPreferenceLearningEnabled(enabled: Boolean) {}
+    suspend fun setPreferenceResetAtMs(timestampMs: Long) {}
+    suspend fun setRadarEnabled(enabled: Boolean) {}
+    suspend fun setRadarBaselineAtMs(timestampMs: Long) {}
 }
 
 class DataStoreSettingsRepository(private val context: Context) : SettingsRepository {
@@ -77,6 +82,10 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
         val APP_LOCK_DELAY = stringPreferencesKey("app_lock_delay")
         val PROTECTED_FOLDERS = stringPreferencesKey("protected_folders")
         val SCREENSHOT_INDEX = booleanPreferencesKey("screenshot_index_enabled")
+        val PREFERENCE_LEARNING = booleanPreferencesKey("preference_learning_enabled")
+        val PREFERENCE_RESET_AT = longPreferencesKey("preference_reset_at_ms")
+        val RADAR_ENABLED = booleanPreferencesKey("radar_enabled")
+        val RADAR_BASELINE_AT = longPreferencesKey("radar_baseline_at_ms")
     }
 
     private fun decodeFolders(raw: String?): Set<String> =
@@ -144,7 +153,11 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             }.getOrDefault(AppLockDelay.IMMEDIATE),
             albumLastSavedUris = decodeAlbumCovers(prefs[Keys.ALBUM_COVERS]),
             protectedFolders = decodeFolders(prefs[Keys.PROTECTED_FOLDERS]),
-            screenshotIndexEnabled = prefs[Keys.SCREENSHOT_INDEX] ?: false
+            screenshotIndexEnabled = prefs[Keys.SCREENSHOT_INDEX] ?: false,
+            preferenceLearningEnabled = prefs[Keys.PREFERENCE_LEARNING] ?: false,
+            preferenceResetAtMs = (prefs[Keys.PREFERENCE_RESET_AT] ?: 0L).coerceAtLeast(0L),
+            radarEnabled = prefs[Keys.RADAR_ENABLED] ?: false,
+            radarBaselineAtMs = (prefs[Keys.RADAR_BASELINE_AT] ?: 0L).coerceAtLeast(0L)
         )
     }
 
@@ -263,6 +276,10 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             prefs[Keys.ALBUM_COVERS] = encodeAlbumCovers(settings.albumLastSavedUris)
             prefs[Keys.PROTECTED_FOLDERS] = encodeFolders(settings.protectedFolders)
             prefs[Keys.SCREENSHOT_INDEX] = settings.screenshotIndexEnabled
+            prefs[Keys.PREFERENCE_LEARNING] = settings.preferenceLearningEnabled
+            prefs[Keys.PREFERENCE_RESET_AT] = settings.preferenceResetAtMs.coerceAtLeast(0L)
+            prefs[Keys.RADAR_ENABLED] = settings.radarEnabled
+            prefs[Keys.RADAR_BASELINE_AT] = settings.radarBaselineAtMs.coerceAtLeast(0L)
         }
     }
 
@@ -272,5 +289,21 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
 
     override suspend fun setScreenshotIndexEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.SCREENSHOT_INDEX] = enabled }
+    }
+
+    override suspend fun setPreferenceLearningEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.PREFERENCE_LEARNING] = enabled }
+    }
+
+    override suspend fun setPreferenceResetAtMs(timestampMs: Long) {
+        context.settingsDataStore.edit { it[Keys.PREFERENCE_RESET_AT] = timestampMs.coerceAtLeast(0L) }
+    }
+
+    override suspend fun setRadarEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.RADAR_ENABLED] = enabled }
+    }
+
+    override suspend fun setRadarBaselineAtMs(timestampMs: Long) {
+        context.settingsDataStore.edit { it[Keys.RADAR_BASELINE_AT] = timestampMs.coerceAtLeast(0L) }
     }
 }

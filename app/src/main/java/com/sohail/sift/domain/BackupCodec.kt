@@ -13,18 +13,20 @@ import java.util.Locale
 object BackupCodec {
 
     const val FORMAT = "sift-backup"
-    const val VERSION = 2
+    const val VERSION = 3
 
     data class Backup(
         val decisions: Map<Long, TriageDecision>,
         val settings: UserSettings,
-        val protectedIds: Set<Long> = emptySet()
+        val protectedIds: Set<Long> = emptySet(),
+        val smartCollections: List<SmartCollection> = emptyList()
     )
 
     fun encode(
         decisions: Map<Long, TriageDecision>,
         settings: UserSettings,
-        protectedIds: Set<Long> = emptySet()
+        protectedIds: Set<Long> = emptySet(),
+        smartCollections: List<SmartCollection> = emptyList()
     ): String {
         val sb = StringBuilder()
         sb.append("{\n")
@@ -42,6 +44,15 @@ object BackupCodec {
         }
         if (sorted.isNotEmpty()) sb.append("\n  ")
         sb.append("},\n")
+        sb.append("  \"smartCollections\": [")
+        smartCollections.forEachIndexed { index, collection ->
+            if (index > 0) sb.append(",")
+            sb.append("\n    {\"name\": ").append(quoteString(collection.name))
+                .append(", \"query\": ").append(quoteString(collection.query))
+                .append(", \"createdAtMs\": ").append(collection.createdAtMs).append("}")
+        }
+        if (smartCollections.isNotEmpty()) sb.append("\n  ")
+        sb.append("],\n")
         sb.append("  \"settings\": {\n")
 
         val fields = mutableListOf<String>()
@@ -59,6 +70,10 @@ object BackupCodec {
         field("savedAlbums", settings.savedAlbums.joinToString(", ", "[", "]") { quoteString(it) })
         field("protectedFolders", settings.protectedFolders.sorted().joinToString(", ", "[", "]") { quoteString(it) })
         field("screenshotIndexEnabled", settings.screenshotIndexEnabled.toString())
+        field("preferenceLearningEnabled", settings.preferenceLearningEnabled.toString())
+        field("preferenceResetAtMs", settings.preferenceResetAtMs.toString())
+        field("radarEnabled", settings.radarEnabled.toString())
+        field("radarBaselineAtMs", settings.radarBaselineAtMs.toString())
         field("moveWhenSavingToAlbum", settings.moveWhenSavingToAlbum.toString())
         field("quickCornerLeftAlbum", quote(settings.quickCornerLeftAlbum))
         field("quickCornerRightAlbum", quote(settings.quickCornerRightAlbum))
@@ -97,6 +112,19 @@ object BackupCodec {
             ?.toSet()
             ?: emptySet()
 
+        val smartCollections = (root["smartCollections"] as? List<*>)
+            ?.mapNotNull { rawEntry ->
+                val entry = rawEntry as? Map<*, *> ?: return@mapNotNull null
+                val query = (entry["query"] as? String)?.trim().orEmpty()
+                if (query.isEmpty()) return@mapNotNull null
+                val name = (entry["name"] as? String)?.trim().orEmpty().ifEmpty { query.take(48) }
+                val created = (entry["createdAtMs"] as? Number)?.toLong() ?: 0L
+                SmartCollection(id = 0L, name = name, query = query, createdAtMs = created)
+            }
+            ?.distinctBy { it.query.lowercase(Locale.ROOT) }
+            ?.take(25)
+            ?: emptyList()
+
         val decisionsRaw = root["decisions"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
         val decisions = HashMap<Long, TriageDecision>()
         for ((rawKey, rawValue) in decisionsRaw) {
@@ -110,6 +138,7 @@ object BackupCodec {
         val defaults = UserSettings()
         fun bool(key: String, fallback: Boolean): Boolean = raw[key] as? Boolean ?: fallback
         fun int(key: String, fallback: Int): Int = (raw[key] as? Number)?.toInt() ?: fallback
+        fun long(key: String, fallback: Long): Long = (raw[key] as? Number)?.toLong() ?: fallback
         fun enumOr(key: String, fallback: String): String = raw[key] as? String ?: fallback
         fun corner(key: String, fallback: String?): String? {
             if (!raw.containsKey(key)) return fallback
@@ -165,9 +194,18 @@ object BackupCodec {
             }.getOrDefault(defaults.appLockDelay),
             albumLastSavedUris = covers,
             protectedFolders = protectedFolders,
-            screenshotIndexEnabled = bool("screenshotIndexEnabled", defaults.screenshotIndexEnabled)
+            screenshotIndexEnabled = bool("screenshotIndexEnabled", defaults.screenshotIndexEnabled),
+            preferenceLearningEnabled = bool("preferenceLearningEnabled", defaults.preferenceLearningEnabled),
+            preferenceResetAtMs = long("preferenceResetAtMs", defaults.preferenceResetAtMs).coerceAtLeast(0L),
+            radarEnabled = bool("radarEnabled", defaults.radarEnabled),
+            radarBaselineAtMs = long("radarBaselineAtMs", defaults.radarBaselineAtMs).coerceAtLeast(0L)
         )
-        Backup(decisions = decisions, settings = settings, protectedIds = protectedIds)
+        Backup(
+            decisions = decisions,
+            settings = settings,
+            protectedIds = protectedIds,
+            smartCollections = smartCollections
+        )
     }.getOrNull()
 
     private fun quoteString(value: String): String {

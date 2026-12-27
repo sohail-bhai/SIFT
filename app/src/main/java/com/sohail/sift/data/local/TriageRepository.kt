@@ -12,6 +12,7 @@ import com.sohail.sift.domain.CleanupCategory
 import com.sohail.sift.domain.CleanupMode
 import com.sohail.sift.domain.DecisionLogEntry
 import com.sohail.sift.domain.ExactDigest
+import com.sohail.sift.domain.GallerySnapshotRecord
 import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.domain.ScreenshotFacts
 import com.sohail.sift.domain.ScreenshotFactsCodec
@@ -79,6 +80,10 @@ interface TriageStore {
     suspend fun saveSmartCollection(name: String, query: String, timestampMs: Long): SmartCollection? = null
     suspend fun deleteSmartCollection(id: Long) {}
 
+    /** Local monthly gallery snapshots recorded from install onward (Time Machine). */
+    suspend fun getGallerySnapshots(): List<GallerySnapshotRecord> = emptyList()
+    suspend fun upsertGallerySnapshot(record: GallerySnapshotRecord) {}
+
     /** Drops cached rows for media IDs that are no longer in the gallery. */
     suspend fun pruneInsights(validIds: Set<Long>) {}
     suspend fun pruneDigests(validIds: Set<Long>) {}
@@ -86,7 +91,7 @@ interface TriageStore {
 }
 
 private const val DB_NAME = "sift_triage.db"
-private const val DB_VERSION = 6
+private const val DB_VERSION = 7
 
 private const val TABLE_DECISIONS = "triage_decisions"
 private const val TABLE_INSIGHTS = "media_insights"
@@ -96,6 +101,7 @@ private const val TABLE_DIGESTS = "exact_digests"
 private const val TABLE_SCREENSHOT_FACTS = "screenshot_facts"
 private const val TABLE_SAVED_PLANS = "saved_cleanup_plans"
 private const val TABLE_SMART_COLLECTIONS = "smart_collections"
+private const val TABLE_GALLERY_SNAPSHOTS = "gallery_snapshots"
 
 class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -132,6 +138,7 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         createScreenshotFactsTable(db)
         createSavedPlansTable(db)
         createSmartCollectionsTable(db)
+        createGallerySnapshotsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -162,6 +169,9 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         }
         if (oldVersion < 6) {
             createSmartCollectionsTable(db)
+        }
+        if (oldVersion < 7) {
+            createGallerySnapshotsTable(db)
         }
     }
 
@@ -227,6 +237,20 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
                 name TEXT NOT NULL,
                 query TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createGallerySnapshotsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_GALLERY_SNAPSHOTS (
+                month_key TEXT PRIMARY KEY,
+                total_count INTEGER NOT NULL,
+                total_bytes INTEGER NOT NULL,
+                unsorted_count INTEGER NOT NULL,
+                recorded_at_ms INTEGER NOT NULL
             )
             """.trimIndent()
         )
@@ -704,6 +728,45 @@ class SqliteTriageStore(private val dbHelper: SiftDatabaseHelper) : TriageStore 
 
     override suspend fun deleteSmartCollection(id: Long) = withContext(Dispatchers.IO) {
         dbHelper.writableDatabase.delete(TABLE_SMART_COLLECTIONS, "id = ?", arrayOf(id.toString()))
+        Unit
+    }
+
+    override suspend fun getGallerySnapshots(): List<GallerySnapshotRecord> = withContext(Dispatchers.IO) {
+        val result = ArrayList<GallerySnapshotRecord>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT month_key, total_count, total_bytes, unsorted_count, recorded_at_ms " +
+                "FROM $TABLE_GALLERY_SNAPSHOTS ORDER BY month_key ASC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    GallerySnapshotRecord(
+                        monthKey = cursor.getString(0).orEmpty(),
+                        totalCount = cursor.getInt(1),
+                        totalBytes = cursor.getLong(2),
+                        unsortedCount = cursor.getInt(3),
+                        recordedAtMs = cursor.getLong(4)
+                    )
+                )
+            }
+        }
+        result
+    }
+
+    override suspend fun upsertGallerySnapshot(record: GallerySnapshotRecord) = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put("month_key", record.monthKey)
+            put("total_count", record.totalCount)
+            put("total_bytes", record.totalBytes)
+            put("unsorted_count", record.unsortedCount)
+            put("recorded_at_ms", record.recordedAtMs)
+        }
+        dbHelper.writableDatabase.insertWithOnConflict(
+            TABLE_GALLERY_SNAPSHOTS,
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
         Unit
     }
 
