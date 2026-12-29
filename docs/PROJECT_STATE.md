@@ -1,5 +1,17 @@
 # Sift — Project State
 
+Updated: 2026-12-27 (Release B.1 Safety Recovery on top of `585cc6b`).
+
+## Release B.1 Safety Recovery (current)
+
+- **Status:** safety recovery implemented and locally verified on JVM/builds; local commit only (no push).
+- **Completed:** centralized fail-closed `DeletionGuard` at every destructive path and restored pending operation; global keeper retention in `CleanupPlanner` + stronger `filterStillSafe` + fresh verified-copy hashing; honest `StorageAccountingRules` + SQLite v8 `removal_ledger` backfill + UI/widget/Vault updates; `PrivacyInspector` coverage states/nullable risk/limitations and honest share wording/cache cleanup; `ProtectionPolicy` across Wrapped/Radar/Missions/plans/backup/sharing/execution; audit fixes (partial-load prune/snapshot gate, cache identity filtering, app-lock flags, recompute loop, backup additive merge, unique restore fallback, widget legacy values); CI `gradlew` executable fix.
+- **Tests:** 18 suites, 140 JVM tests, 0 failures. Full build command passed (compile, unit tests, lint, debug, androidTest assembly, unsigned release). Instrumentation passed on a dedicated Android 15 (API 35) emulator: 8 tests, 0 failures (4 existing + 4 new `SafetyInstrumentedTest`: v1→v8 and v7→v8 migrations, pending-batch round-trip, share-cache cleanup).
+- **Docs:** `docs/RELEASE_B1_SAFETY_RECOVERY.md`, `docs/REGRESSION_MATRIX.md`, `docs/DEVICE_TEST_PLAN.md` added; state docs updated.
+- **Remaining:** Android runtime/device checks in `docs/DEVICE_TEST_PLAN.md`; owner `keystore.properties`; push authorization. Emulator availability/install result is recorded in `docs/DEVICE_TEST_PLAN.md`.
+
+## Prior state (before B.1)
+
 Updated: 2026-12-27 (fourth continuation: Release C completion, Release D on JVM, Release E fixtures). Branch: `main`. Previous commit: `6e1539a`. Remote: `origin` → https://github.com/sohail-bhai/SIFT.git. Last push: `6e1539a` (owner asked to push). New work is committed locally; push only with owner authorization.
 
 ## Release group / phase

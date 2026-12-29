@@ -1,5 +1,15 @@
 # Sift — Feature Registry
 
+## Release B.1 corrections (2026-12-27)
+
+| Area | Implementation | Safety behavior | Tests | Verification |
+|---|---|---|---|---|
+| Final deletion guard | `domain/DeletionGuard.kt`, `SiftViewModel` commit + finalize, `PendingTrashStore` retentions | Fail-closed fresh validation before request and after confirmation; covers identity, decisions, protected IDs/folders, permissions, concurrency, retained copies, fresh SHA-256; applies to bin, batch, permanent delete and restored pending ops | ReleaseB1SafetyTest (guard), SiftViewModelTest (protected/stale/missing/incomplete) | Verified (JVM); device pending |
+| Global duplicate retention | `CleanupPlanner` global keepers + `filterStillSafe` | Keeper never enters any category/saved plan/simulator; staged keeper holds back group; keeper facts/deletion-set/digests checked; missing/modified keeper blocks | ReleaseB1SafetyTest, SiftViewModelTest | Verified (JVM) |
+| Honest storage accounting | `domain/StorageAccounting.kt`, SQLite v8 `removal_ledger`, UI/widget/Vault | Potential/selected/staged/trashed/confirmed/unknown/still-present/observed delta separate; old committed rows backfill TRASHED; Phone Trash never “freed”; failed verification records nothing | ReleaseB1SafetyTest, SiftViewModelTest, SafetyInstrumentedTest (migration compiled) | Verified (JVM); migration runtime pending |
+| Privacy confidence | `PrivacyInspector` coverage/nullable risk/limitations, details/share UI, share cache cleanup | Uninspected video/unsupported/failed EXIF stay Unknown with limitations, never Low Risk/“safe”; protected share warning; cache cleaned | ReleaseB1SafetyTest, ReleaseCDLogicTest, SiftViewModelTest, SafetyInstrumentedTest | Verified (JVM); share cache runtime pending |
+| Universal protection | `ProtectionPolicy`, Wrapped/Radar/Mission/planner/VM/share | Deletion protection excludes cleanup/Wrapped/Radar/execution; browsing/search/Time Machine keep protected visible; backup additive; explicit share warning | ReleaseB1SafetyTest, SiftViewModelTest | Verified (JVM); UI device pending |
+
 Legend for verification: **Verified (JVM)** = logic has passing unit tests; **Code-complete** = implemented and compiles/lints, but hardware behavior untested; **Partial** = main path works, known gaps; **Planned** = not built.
 
 | Feature | Entry point | Implementation files | Data dependencies | User behavior | Limitations / defects | Tests | Verification | Recommended action |

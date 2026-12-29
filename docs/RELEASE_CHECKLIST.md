@@ -1,5 +1,19 @@
 # Sift — Release Checklist
 
+## Release B.1 safety recovery (2026-12-27)
+
+- [x] Final deletion guard on every destructive path and restored pending operation (JVM tests).
+- [x] Global duplicate retention + survivor validation at planning and execution (JVM tests).
+- [x] Honest storage accounting + SQLite v8 ledger backfill (JVM tests; migration instrumentation compiled).
+- [x] Privacy coverage states and honest details/share wording (JVM tests).
+- [x] Universal protection policy across Wrapped/Radar/plans/backup/sharing/execution (JVM tests).
+- [x] Full local build: compile, unit tests (140), lint 0 errors, debug, androidTest assembly, unsigned release.
+- [x] Root-cause CI workflow executable-bit fix committed in working tree.
+- [x] `connectedDebugAndroidTest` passed on dedicated Android 35 emulator: 8 tests, 0 failures (synthetic data only).
+- [device] Complete manual checklist rows D1–D18 in `docs/DEVICE_TEST_PLAN.md`.
+- [ ] Owner authorizes push; verify CI run for current HEAD.
+- [ ] Owner provides `keystore.properties` for signed release.
+
 Status legend: `[x]` done and checked, `[ ]` not done, `[device]` needs a real phone or emulator.
 
 ## Code and build (done in this phase)

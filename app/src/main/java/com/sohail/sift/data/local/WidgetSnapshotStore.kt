@@ -7,9 +7,14 @@ data class WidgetSnapshot(
     val unsortedCount: Int = 0,
     val totalCount: Int = 0,
     val videoBytes: Long = 0L,
+    /** Legacy field kept for old callers. Never shown as freed space. */
     val reclaimedBytes: Long = 0L,
     val streakDays: Int = 0,
-    val isLocked: Boolean = false
+    val isLocked: Boolean = false,
+    /** Bytes moved to Phone Trash. Recoverable, not confirmed free space. */
+    val trashedBytes: Long = 0L,
+    /** Bytes confirmed removed after a permanent delete. */
+    val confirmedRemovedBytes: Long = 0L
 )
 
 interface WidgetSync {
@@ -31,9 +36,11 @@ class WidgetSnapshotStore(private val context: Context) {
             putInt(KEY_UNSORTED, snapshot.unsortedCount)
             putInt(KEY_TOTAL, snapshot.totalCount)
             putLong(KEY_VIDEO_BYTES, snapshot.videoBytes)
-            putLong(KEY_RECLAIMED_BYTES, snapshot.reclaimedBytes)
+            putLong(KEY_RECLAIMED_BYTES, 0L)
             putInt(KEY_STREAK_DAYS, snapshot.streakDays)
             putBoolean(KEY_LOCKED, snapshot.isLocked)
+            putLong(KEY_TRASHED_BYTES, snapshot.trashedBytes)
+            putLong(KEY_CONFIRMED_REMOVED_BYTES, snapshot.confirmedRemovedBytes)
         }
     }
 
@@ -41,9 +48,11 @@ class WidgetSnapshotStore(private val context: Context) {
         unsortedCount = prefs.getInt(KEY_UNSORTED, 0),
         totalCount = prefs.getInt(KEY_TOTAL, 0),
         videoBytes = prefs.getLong(KEY_VIDEO_BYTES, 0L),
-        reclaimedBytes = prefs.getLong(KEY_RECLAIMED_BYTES, 0L),
+        reclaimedBytes = 0L,
         streakDays = prefs.getInt(KEY_STREAK_DAYS, 0),
-        isLocked = prefs.getBoolean(KEY_LOCKED, false)
+        isLocked = prefs.getBoolean(KEY_LOCKED, false),
+        trashedBytes = prefs.getLong(KEY_TRASHED_BYTES, 0L),
+        confirmedRemovedBytes = prefs.getLong(KEY_CONFIRMED_REMOVED_BYTES, 0L)
     )
 
     private companion object {
@@ -54,5 +63,7 @@ class WidgetSnapshotStore(private val context: Context) {
         const val KEY_RECLAIMED_BYTES = "reclaimed_bytes"
         const val KEY_STREAK_DAYS = "streak_days"
         const val KEY_LOCKED = "is_locked"
+        const val KEY_TRASHED_BYTES = "trashed_bytes"
+        const val KEY_CONFIRMED_REMOVED_BYTES = "confirmed_removed_bytes"
     }
 }

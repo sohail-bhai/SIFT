@@ -410,7 +410,7 @@ private fun PlanSummaryCard(plan: CleanupPlan) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Estimated recovery",
+                    text = "Potential savings (estimate)",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -477,7 +477,7 @@ private fun PlanSummaryCard(plan: CleanupPlan) {
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "These numbers are estimates from local analysis. They are not confirmed free space until Android finishes the trash or delete request.",
+                text = "These numbers are estimates from local analysis. Phone Trash items stay recoverable for 30 days and are not freed space. Only a permanent delete confirmed against a fresh gallery query counts as removed.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -53,7 +53,7 @@ fun WrappedSheet(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Built on this phone from your real activity. Protected items are left out.",
+                text = "Built on this phone from your real activity. Protected items and protected folders are left out.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -32,6 +32,16 @@ interface GalleryDataSource {
 
     /** Reads a fresh full SHA-256 of the item bytes for exact-duplicate revalidation. Null if unreadable. */
     suspend fun readExactDigest(item: MediaItem): String? = null
+
+    /** True when the last gallery load failed for one collection or returned a null cursor. */
+    fun lastLoadWasIncomplete(): Boolean = false
+
+    /** Null when the Phone Trash query failed. Used by final confirmation checks. */
+    suspend fun loadPhoneTrashMediaOrNull(): List<MediaItem>? =
+        runCatching { loadPhoneTrashMedia() }.getOrNull()
+
+    /** Available bytes on the storage filesystem, or null if it cannot be read. */
+    suspend fun readAvailableBytes(): Long? = null
 }
 
 data class RestoredMediaTimestamp(

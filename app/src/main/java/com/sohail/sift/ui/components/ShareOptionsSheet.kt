@@ -117,7 +117,7 @@ fun ShareOptionsSheet(
                     Text(
                         text = when {
                             item.isVideo ->
-                                "Clean copy re-packages the video without location, device or timestamp metadata before sharing."
+                                "Clean copy re-packages the video into a new container. Typical location and time tags are dropped, but video tags cannot be fully verified."
                             exif?.hasLocationTag == true ->
                                 "GPS coordinates & camera info detected. Clean copy scrubs location and device tags without changing your gallery original."
                             exif?.cameraModel != null ->
@@ -131,10 +131,11 @@ fun ShareOptionsSheet(
                 }
             }
 
-            if (privacyReport != null && privacyReport.findings.isNotEmpty()) {
+            if (privacyReport != null) {
                 Spacer(modifier = Modifier.height(10.dp))
+                val riskPart = privacyReport.risk?.let { " · ${it.label} risk" } ?: " · Risk unknown"
                 Text(
-                    text = "Privacy check · ${privacyReport.risk.label} risk · ${privacyReport.summary}",
+                    text = "Privacy check · ${privacyReport.coverage.label}$riskPart · ${privacyReport.summary}",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -143,6 +144,21 @@ fun ShareOptionsSheet(
                         text = "• ${finding.title}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                for (limitation in privacyReport.limitations.take(2)) {
+                    Text(
+                        text = "• Not checked: $limitation",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+                if (privacyReport.isProtected) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "This item is protected. Sharing it is an explicit choice.",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.tertiary
                     )
                 }
             }

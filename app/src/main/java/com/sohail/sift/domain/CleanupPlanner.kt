@@ -94,8 +94,12 @@ data class CleanupCandidate(
     val risk: Int,
     /** Full SHA-256 for VERIFIED_IDENTICAL candidates. Null for every other category. */
     val verifiedDigest: String? = null,
-    /** The kept copy ID for VERIFIED_IDENTICAL candidates. Never null when verifiedDigest is set. */
-    val retainedMediaId: Long? = null
+    /** The kept copy ID for VERIFIED_IDENTICAL or SIMILAR_COPY candidates. */
+    val retainedMediaId: Long? = null,
+    /** Size of the retained copy seen during planning. Used to detect a changed survivor. */
+    val retainedSizeBytes: Long? = null,
+    /** Modified time of the retained copy seen during planning. */
+    val retainedModifiedSec: Long? = null
 )
 
 /** Per-category totals for the plan UI. */
@@ -168,13 +172,41 @@ object CleanupPlanner {
             if (decisions[item.id] == null) unsortedIds.add(item.id)
         }
 
+        // Global retention: collect every keeper first. A keeper must never become a candidate
+        // in ANY category, including overlapping groups and independent single-item rules.
+        // If a planned keeper is already staged or trashed, its whole group is held back.
+        val globalKeepers = HashSet<Long>()
+        val heldBackIds = HashSet<Long>()
+        for (group in exactDuplicateGroups) {
+            if (group.items.size < 2) continue
+            val keeper = pickIdenticalKeeper(group.items, decisions)
+            val keeperDecision = decisions[keeper.id]
+            if (keeperDecision == TriageDecision.STAGED_BIN || keeperDecision == TriageDecision.COMMITTED_TRASH) {
+                for (item in group.items) heldBackIds.add(item.id)
+            } else {
+                globalKeepers.add(keeper.id)
+            }
+        }
+        for (cluster in similarClusters) {
+            if (cluster.items.size < 2) continue
+            val keeper = retainedCopy(cluster, insights) ?: continue
+            val keeperDecision = decisions[keeper.id]
+            if (keeperDecision == TriageDecision.STAGED_BIN || keeperDecision == TriageDecision.COMMITTED_TRASH) {
+                for (item in cluster.items) heldBackIds.add(item.id)
+            } else {
+                globalKeepers.add(keeper.id)
+            }
+        }
+        // Held-back groups never enter proposals. Keepers are still evaluated below so
+        // protection counters stay accurate, but they are never classified as candidates.
+        evaluatedIds.addAll(heldBackIds)
+
         // 0. Byte-identical copies: proven by full SHA-256. Keep one copy per digest group.
         if (CleanupCategory.VERIFIED_IDENTICAL in allowed) {
             for (group in exactDuplicateGroups) {
                 if (group.items.size < 2) continue
                 val keeper = pickIdenticalKeeper(group.items, decisions)
-                // The retained copy is never a candidate in any later step either.
-                evaluatedIds.add(keeper.id)
+                if (keeper.id in heldBackIds) continue
                 for (item in group.items) {
                     if (item.id == keeper.id) continue
                     if (item.id !in unsortedIds) continue
@@ -193,7 +225,9 @@ object CleanupPlanner {
                         reason = "Byte-for-byte copy of \"${keeper.displayName}\". SHA-256 matches exactly.",
                         risk = 0,
                         verifiedDigest = group.sha256,
-                        retainedMediaId = keeper.id
+                        retainedMediaId = keeper.id,
+                        retainedSizeBytes = keeper.sizeBytes,
+                        retainedModifiedSec = keeper.dateModifiedSec
                     )
                 }
             }
@@ -202,9 +236,9 @@ object CleanupPlanner {
         // 1. Similar clusters: keep one retained copy per group, propose only the extras.
         if (CleanupCategory.SIMILAR_COPY in allowed) {
             for (cluster in similarClusters) {
+                if (cluster.items.size < 2) continue
                 val keeper = retainedCopy(cluster, insights) ?: continue
-                // The keeper (best copy) is never proposed as a SIMILAR_COPY extra. Independent
-                // single-item rules (for example an OTP screenshot) may still evaluate it later.
+                if (keeper.id in heldBackIds) continue
                 for (item in cluster.items) {
                     if (item.id == keeper.id) continue
                     if (item.id !in unsortedIds) continue
@@ -227,7 +261,10 @@ object CleanupPlanner {
                         } else {
                             "\"${keeper.displayName}\" is kept as the retained copy. This burst photo is similar."
                         },
-                        risk = if (nearIdentical) 1 else 2
+                        risk = if (nearIdentical) 1 else 2,
+                        retainedMediaId = keeper.id,
+                        retainedSizeBytes = keeper.sizeBytes,
+                        retainedModifiedSec = keeper.dateModifiedSec
                     )
                 }
             }
@@ -247,6 +284,9 @@ object CleanupPlanner {
                 null -> Unit
             }
 
+            // A retained copy from ANY duplicate or similarity group cannot become a
+            // candidate through an independent single-item rule.
+            if (item.id in globalKeepers) continue
             val category = classifySingle(item, insights[item.id], nowMs, allowed) ?: continue
             candidatesById[item.id] = category
         }
@@ -321,28 +361,52 @@ object CleanupPlanner {
         protectedIds: Set<Long>,
         protectedFolders: Set<String>,
         digests: Map<Long, ExactDigest> = emptyMap()
-    ): List<CleanupCandidate> = candidates.filter { candidate ->
-        val current = itemsById[candidate.item.id] ?: return@filter false
-        if (decisions[current.id] != null) return@filter false
-        if (ProtectionEngine.isHardProtected(current, protectedIds, protectedFolders)) return@filter false
-        if (candidate.category == CleanupCategory.VERIFIED_IDENTICAL) {
-            val proven = candidate.verifiedDigest ?: return@filter false
-            val keeperId = candidate.retainedMediaId ?: return@filter false
-            val keeper = itemsById[keeperId] ?: return@filter false
-            if (keeper.id == current.id) return@filter false
-            // Keeper may be protected. That only makes the kept copy safer, so no extra rule is needed.
-            if (digests.isNotEmpty()) {
-                val candidateDigest = digests[current.id]
-                val keeperDigest = digests[keeper.id]
-                if (candidateDigest != null && (!candidateDigest.matches(current) || candidateDigest.sha256 != proven)) {
+    ): List<CleanupCandidate> {
+        val deletionIds = candidates.mapTo(HashSet(candidates.size)) { it.item.id }
+        return candidates.filter { candidate ->
+            val current = itemsById[candidate.item.id] ?: return@filter false
+            // A reused media id with different file facts is a changed file, not the candidate.
+            if (current.uriString != candidate.item.uriString ||
+                current.sizeBytes != candidate.item.sizeBytes ||
+                current.dateModifiedSec != candidate.item.dateModifiedSec
+            ) return@filter false
+            if (decisions[current.id] != null) return@filter false
+            if (ProtectionEngine.isHardProtected(current, protectedIds, protectedFolders)) return@filter false
+            val needsSurvivor = candidate.category == CleanupCategory.VERIFIED_IDENTICAL ||
+                candidate.retainedMediaId != null
+            if (needsSurvivor) {
+                val keeperId = candidate.retainedMediaId ?: return@filter false
+                val keeper = itemsById[keeperId] ?: return@filter false
+                if (keeper.id == current.id) return@filter false
+                // The survivor must not be in the same delete batch.
+                if (keeper.id in deletionIds) return@filter false
+                val keeperDecision = decisions[keeper.id]
+                if (keeperDecision == TriageDecision.STAGED_BIN ||
+                    keeperDecision == TriageDecision.COMMITTED_TRASH
+                ) return@filter false
+                // If the retained file changed on disk, it no longer satisfies the plan rule.
+                if (candidate.retainedSizeBytes != null && keeper.sizeBytes != candidate.retainedSizeBytes) {
                     return@filter false
                 }
-                if (keeperDigest != null && (!keeperDigest.matches(keeper) || keeperDigest.sha256 != proven)) {
-                    return@filter false
+                if (candidate.retainedModifiedSec != null &&
+                    keeper.dateModifiedSec != candidate.retainedModifiedSec
+                ) return@filter false
+                if (candidate.category == CleanupCategory.VERIFIED_IDENTICAL) {
+                    val proven = candidate.verifiedDigest ?: return@filter false
+                    if (digests.isNotEmpty()) {
+                        val candidateDigest = digests[current.id] ?: return@filter false
+                        val keeperDigest = digests[keeper.id] ?: return@filter false
+                        if (!candidateDigest.matches(current) || candidateDigest.sha256 != proven) {
+                            return@filter false
+                        }
+                        if (!keeperDigest.matches(keeper) || keeperDigest.sha256 != proven) {
+                            return@filter false
+                        }
+                    }
                 }
             }
+            true
         }
-        true
     }
 
     private fun pickIdenticalKeeper(

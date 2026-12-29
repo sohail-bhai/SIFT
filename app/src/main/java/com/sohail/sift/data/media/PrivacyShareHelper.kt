@@ -168,8 +168,9 @@ object PrivacyShareHelper {
     }
 
     /**
-     * Re-packages a video into a fresh container with only audio/video tracks, which drops
-     * location, creation time, device and other container metadata without re-encoding pixels.
+     * Re-packages a video into a fresh container with only audio/video tracks. This drops
+     * typical container-level tags (location, creation time, device), but Sift cannot verify
+     * every codec or track-level tag. The UI must not claim a video is fully clean.
      */
     private fun createStrippedVideoCopy(
         context: Context,
@@ -285,10 +286,14 @@ object PrivacyShareHelper {
         exif.saveAttributes()
     }
 
+    private const val MAX_IN_MEMORY_STRIP_BYTES = 64L * 1024L * 1024L
+
     private fun applyByteStripper(
         file: File,
         stripper: (ByteArray) -> ByteArray?
     ): Boolean {
+        // Large files fall back to bounded-memory re-encoding instead of loading the whole file.
+        if (file.length() > MAX_IN_MEMORY_STRIP_BYTES) return false
         val cleaned = stripper(file.readBytes()) ?: return false
         if (cleaned.isEmpty()) return false
         file.writeBytes(cleaned)
@@ -358,6 +363,13 @@ object PrivacyShareHelper {
             if (file.lastModified() < cutoff) {
                 file.delete()
             }
+        }
+    }
+
+    /** Removes all temporary clean-share copies. Called on app start so no sensitive copy lingers. */
+    fun clearShareCache(context: Context) {
+        runCatching {
+            File(context.cacheDir, "shared").listFiles()?.forEach { it.delete() }
         }
     }
 }

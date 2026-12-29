@@ -13,6 +13,8 @@ import com.sohail.sift.domain.CleanupMode
 import com.sohail.sift.domain.DecisionLogEntry
 import com.sohail.sift.domain.ExactDigest
 import com.sohail.sift.domain.GallerySnapshotRecord
+import com.sohail.sift.domain.RemovalLedgerEntry
+import com.sohail.sift.domain.RemovalOutcome
 import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.domain.ScreenshotFacts
 import com.sohail.sift.domain.ScreenshotFactsCodec
@@ -88,10 +90,14 @@ interface TriageStore {
     suspend fun pruneInsights(validIds: Set<Long>) {}
     suspend fun pruneDigests(validIds: Set<Long>) {}
     suspend fun pruneScreenshotFacts(validIds: Set<Long>) {}
+
+    /** Verified removal outcomes. Phone Trash rows are not confirmed freed space. */
+    suspend fun getRemovalLedger(): List<RemovalLedgerEntry> = emptyList()
+    suspend fun upsertRemovalLedger(entries: List<RemovalLedgerEntry>) {}
 }
 
 private const val DB_NAME = "sift_triage.db"
-private const val DB_VERSION = 7
+private const val DB_VERSION = 8
 
 private const val TABLE_DECISIONS = "triage_decisions"
 private const val TABLE_INSIGHTS = "media_insights"
@@ -102,8 +108,12 @@ private const val TABLE_SCREENSHOT_FACTS = "screenshot_facts"
 private const val TABLE_SAVED_PLANS = "saved_cleanup_plans"
 private const val TABLE_SMART_COLLECTIONS = "smart_collections"
 private const val TABLE_GALLERY_SNAPSHOTS = "gallery_snapshots"
+private const val TABLE_REMOVAL_LEDGER = "removal_ledger"
 
-class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+class SiftDatabaseHelper(
+    context: Context,
+    dbName: String = DB_NAME
+) : SQLiteOpenHelper(context, dbName, null, DB_VERSION) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -139,6 +149,7 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         createSavedPlansTable(db)
         createSmartCollectionsTable(db)
         createGallerySnapshotsTable(db)
+        createRemovalLedgerTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -173,6 +184,29 @@ class SiftDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         if (oldVersion < 7) {
             createGallerySnapshotsTable(db)
         }
+        if (oldVersion < 8) {
+            createRemovalLedgerTable(db)
+            // Older builds stored COMMITTED_TRASH as if bytes were reclaimed. Backfill those
+            // rows as TRASHED: moved to Phone Trash, not confirmed physically removed.
+            db.execSQL(
+                "INSERT OR REPLACE INTO $TABLE_REMOVAL_LEDGER (media_id, size_bytes, outcome, verified_at_ms) " +
+                    "SELECT media_id, size_bytes, ?, updated_at_ms FROM $TABLE_DECISIONS WHERE decision = ?",
+                arrayOf(RemovalOutcome.TRASHED.name, TriageDecision.COMMITTED_TRASH.name)
+            )
+        }
+    }
+
+    private fun createRemovalLedgerTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_REMOVAL_LEDGER (
+                media_id INTEGER PRIMARY KEY,
+                size_bytes INTEGER NOT NULL,
+                outcome TEXT NOT NULL,
+                verified_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createProtectedTable(db: SQLiteDatabase) {
@@ -780,6 +814,48 @@ class SqliteTriageStore(private val dbHelper: SiftDatabaseHelper) : TriageStore 
 
     override suspend fun pruneScreenshotFacts(validIds: Set<Long>) = withContext(Dispatchers.IO) {
         pruneTable(TABLE_SCREENSHOT_FACTS, validIds)
+    }
+
+    override suspend fun getRemovalLedger(): List<RemovalLedgerEntry> = withContext(Dispatchers.IO) {
+        val result = ArrayList<RemovalLedgerEntry>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT media_id, size_bytes, outcome, verified_at_ms FROM $TABLE_REMOVAL_LEDGER",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val outcome = runCatching { RemovalOutcome.valueOf(cursor.getString(2)) }
+                    .getOrDefault(RemovalOutcome.UNKNOWN)
+                result.add(
+                    RemovalLedgerEntry(
+                        mediaId = cursor.getLong(0),
+                        sizeBytes = cursor.getLong(1),
+                        outcome = outcome,
+                        verifiedAtMs = cursor.getLong(3)
+                    )
+                )
+            }
+        }
+        result
+    }
+
+    override suspend fun upsertRemovalLedger(entries: List<RemovalLedgerEntry>) = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            for (entry in entries) {
+                val values = ContentValues().apply {
+                    put("media_id", entry.mediaId)
+                    put("size_bytes", entry.sizeBytes)
+                    put("outcome", entry.outcome.name)
+                    put("verified_at_ms", entry.verifiedAtMs)
+                }
+                db.insertWithOnConflict(TABLE_REMOVAL_LEDGER, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /** Deletes rows whose media_id is not in [validIds], in chunks to respect SQLite bind limits. */

@@ -3,6 +3,7 @@ package com.sohail.sift.data.local
 import android.content.Context
 import androidx.core.content.edit
 import com.sohail.sift.data.model.MediaItem
+import com.sohail.sift.domain.RetentionRequirement
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,7 +18,11 @@ data class PendingTrashBatch(
     val mediaIds: List<Long>,
     val bytesTotal: Long,
     val mode: PendingTrashMode,
-    val items: List<MediaItem> = emptyList()
+    val items: List<MediaItem> = emptyList(),
+    /** Retained-copy rules captured at planning time, re-checked after confirmation. */
+    val retentions: List<RetentionRequirement> = emptyList(),
+    /** Filesystem free bytes before the request, for an observed delta only. */
+    val freeSpaceBeforeBytes: Long? = null
 )
 
 /**
@@ -55,6 +60,20 @@ class PendingTrashStore(context: Context) {
             )
         }
         root.put("items", items)
+        val retentions = JSONArray()
+        for (retention in batch.retentions) {
+            retentions.put(
+                JSONObject().apply {
+                    put("candidateId", retention.candidateId)
+                    put("retainedId", retention.retainedId)
+                    put("verifiedSha256", retention.verifiedSha256)
+                    put("retainedSizeBytes", retention.retainedSizeBytes)
+                    put("retainedModifiedSec", retention.retainedModifiedSec)
+                }
+            )
+        }
+        root.put("retentions", retentions)
+        batch.freeSpaceBeforeBytes?.let { root.put("freeSpaceBeforeBytes", it) }
         prefs.edit { putString(KEY_BATCH, root.toString()) }
     }
 
@@ -88,11 +107,27 @@ class PendingTrashStore(context: Context) {
                     )
                 )
             }
+            val retentionsJson = root.optJSONArray("retentions") ?: JSONArray()
+            val retentions = ArrayList<RetentionRequirement>(retentionsJson.length())
+            for (i in 0 until retentionsJson.length()) {
+                val o = retentionsJson.getJSONObject(i)
+                retentions.add(
+                    RetentionRequirement(
+                        candidateId = o.getLong("candidateId"),
+                        retainedId = o.getLong("retainedId"),
+                        verifiedSha256 = if (o.isNull("verifiedSha256")) null else o.optString("verifiedSha256"),
+                        retainedSizeBytes = if (o.isNull("retainedSizeBytes")) null else o.optLong("retainedSizeBytes"),
+                        retainedModifiedSec = if (o.isNull("retainedModifiedSec")) null else o.optLong("retainedModifiedSec")
+                    )
+                )
+            }
             PendingTrashBatch(
                 mediaIds = mediaIds,
                 bytesTotal = root.optLong("bytesTotal"),
                 mode = mode,
-                items = items
+                items = items,
+                retentions = retentions,
+                freeSpaceBeforeBytes = if (root.has("freeSpaceBeforeBytes")) root.optLong("freeSpaceBeforeBytes") else null
             )
         }.getOrNull()
     }

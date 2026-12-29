@@ -1,6 +1,29 @@
 # Sift — Test Results
 
-## Final run — 2026-12-27 (fourth continuation: Release C completion, Release D on JVM, Release E fixtures)
+## Release B.1 Safety Recovery run — 2026-12-27
+
+Environment: Windows, JDK 25.0.1, Gradle wrapper 9.4.1. Base `585cc6b`.
+
+Command:
+```
+./gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain
+```
+
+| Check | Result |
+|---|---|
+| `compileDebugKotlin` | Passed |
+| `testDebugUnitTest` | **Passed — 18 suites, 140 tests, 0 failures, 0 errors, 0 skipped** |
+| `lintDebug` | **Passed — 0 errors, 22 warnings, 1 hint** |
+| `assembleDebug` | Passed (4 ABI splits) |
+| `assembleDebugAndroidTest` | Passed (compiled/packaged) |
+| `connectedDebugAndroidTest` | **Passed — 8 tests, 0 failed, 0 skipped on Android 15 (API 35) emulator** |
+| `assembleRelease` | Passed (unsigned; no `keystore.properties`) |
+
+Suite deltas: `ReleaseB1SafetyTest` new (13); `SiftViewModelTest` 28 → 36 (8 new); existing suites unchanged. All 119 pre-B.1 tests remain and pass. New instrumentation suite `SafetyInstrumentedTest` has 4 tests (migrations v1→v8 and v7→v8, pending-batch round-trip, share-cache cleanup); all 8 instrumentation tests (4 existing + 4 new) passed on the dedicated Android 35 emulator. Manual checklist rows remain pending in `docs/DEVICE_TEST_PLAN.md`.
+
+Safety coverage details are in `docs/RELEASE_B1_SAFETY_RECOVERY.md` and `docs/REGRESSION_MATRIX.md`.
+
+## Previous run — 2026-12-27 (fourth continuation: Release C completion, Release D on JVM, Release E fixtures)
 
 Environment: Windows, JDK 25.0.1, Gradle wrapper 9.4.1, no device/emulator.
 

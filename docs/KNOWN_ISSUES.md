@@ -2,6 +2,11 @@
 
 Classified by impact. "Device" = cannot be verified without hardware.
 
+## Release B.1 status update
+
+- Fixed on JVM with regression tests: final deletion protection (stale identity/decision/protection/retention/incomplete verification), global duplicate keeper retention, honest storage accounting (Phone Trash never shown as freed; failed verification records nothing), privacy coverage (uninspected video/unsupported/failed EXIF stay unknown), universal protection policy (Wrapped/Radar/plans/backup/sharing/execution), partial-load pruning/snapshot gate, app-lock session flags, recompute self-cancel, backup additive protection.
+- Still open: Android runtime verification of the above on device/emulator (see `docs/DEVICE_TEST_PLAN.md`), MediaStore trash/permanent-delete coordinator behavior on API levels, migration instrumentation execution, real-file rehash timing, UI viewing/TalkBack/layout, signing keystore, push/CI for current HEAD. Storage accounting limitations: observed filesystem delta is an observation, not exact per-file proof; Android Trash stays recoverable and is never counted as freed. Privacy limits: no pixel-redaction export; metadata inspection is not a content scan.
+
 ## Open — high/medium
 
 1. **No device verification.** Every runtime path is untested on hardware: new Autopilot sections (simulator, saved plans), Screenshot inbox sheet, Best Shot explanation in compare, Settings screenshot-index toggle, lock first frame, MediaStore trash/restore, album copy, clean share/remux, OCR on real screenshots, real-file SHA-256 reads and revalidation, voice, sensors, widget, partial access. New UI has never been viewed.

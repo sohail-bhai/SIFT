@@ -25,6 +25,36 @@ data class ProtectionVerdict(
 )
 
 /**
+ * One policy for how hard protection behaves in every surface.
+ *
+ * Deletion protection and visibility privacy are different things:
+ * - Browsing, search, smart collections, folder/month buckets and file details keep
+ *   ordinary protected media visible. Sift never silently hides them.
+ * - Cleanup plans, saved plans, simulator options, Quick Sprint, cleanup missions,
+ *   Wrapped, Radar and final destructive execution exclude or reject hard-protected media.
+ * - Time Machine shows aggregate gallery totals only. It never lists media and does not
+ *   hide protected items from the user's own library statistics.
+ * - Sharing is always an explicit single-item choice from the Share sheet; the clean-copy
+ *   path never falls back to the original file.
+ */
+object ProtectionPolicy {
+    fun isHardProtected(item: MediaItem, protectedIds: Set<Long>, protectedFolders: Set<String>): Boolean =
+        ProtectionEngine.isHardProtected(item, protectedIds, protectedFolders)
+
+    /** Ordinary protected photos stay visible while browsing. */
+    fun isVisibleInBrowsing(item: MediaItem, protectedIds: Set<Long>, protectedFolders: Set<String>): Boolean = true
+
+    fun canEnterCleanupPlan(item: MediaItem, protectedIds: Set<Long>, protectedFolders: Set<String>): Boolean =
+        !isHardProtected(item, protectedIds, protectedFolders)
+
+    fun canAppearInRecap(item: MediaItem, protectedIds: Set<Long>, protectedFolders: Set<String>): Boolean =
+        !isHardProtected(item, protectedIds, protectedFolders)
+
+    fun canBeFinallyDeleted(item: MediaItem, protectedIds: Set<Long>, protectedFolders: Set<String>): Boolean =
+        !isHardProtected(item, protectedIds, protectedFolders)
+}
+
+/**
  * Single protection layer that sits above every cleanup recommendation.
  *
  * The planner and the execution step both consult this object, so hard protection

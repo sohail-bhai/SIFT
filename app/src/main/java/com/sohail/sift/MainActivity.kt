@@ -196,9 +196,11 @@ fun SiftAppRoot(
     val keyguardManager = remember(context) {
         context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
     }
-    var isLocked by rememberSaveable { mutableStateOf(false) }
-    var unlockedThisForeground by rememberSaveable { mutableStateOf(false) }
-    var backgroundAtMs by rememberSaveable { mutableStateOf(0L) }
+    // Session lock flags are intentionally not saveable. After process death the app must
+    // start locked again instead of restoring an old "unlocked" flag from saved state.
+    var isLocked by remember { mutableStateOf(false) }
+    var unlockedThisForeground by remember { mutableStateOf(false) }
+    var backgroundAtMs by remember { mutableStateOf(0L) }
     var lockMessage by remember { mutableStateOf<String?>(null) }
     val appLockEnabled by rememberUpdatedState(state.settings.appLockEnabled)
     val lockDelay by rememberUpdatedState(state.settings.appLockDelay)
@@ -277,8 +279,10 @@ fun SiftAppRoot(
         }
     }
 
-    LaunchedEffect(appLockEnabled) {
-        if (appLockEnabled && !unlockedThisForeground) {
+    LaunchedEffect(appLockEnabled, state.hasLoadedSettings) {
+        if (!appLockEnabled) {
+            isLocked = false
+        } else if (state.hasLoadedSettings && !unlockedThisForeground) {
             isLocked = true
         }
     }
@@ -403,6 +407,12 @@ fun SiftAppRoot(
         skin = state.settings.themeSkin
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+        if (!state.hasLoadedSettings) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+            return@Box
+        }
         if (isLocked) {
             PrivacyLockScreen(
                 message = lockMessage,

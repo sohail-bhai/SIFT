@@ -1,4 +1,10 @@
-# Sift — Next Task (continuation prompt)
+# Sift — Next Task
+
+## Immediate — Release B.1 follow-through
+
+1. `:app:connectedDebugAndroidTest` passed on the dedicated Android 35 emulator (8 tests). Complete the manual checklist rows D1–D18 in `docs/DEVICE_TEST_PLAN.md` on the emulator/device with synthetic fixtures only.
+2. Push the local B.1 commit only after owner authorization; then check the GitHub Actions run (workflow now does `chmod +x gradlew`; index mode is 100755).
+3. Provide `keystore.properties` for a signed release. Do not add features until device safety checks pass. (continuation prompt)
 
 You are continuing development of Sift (offline Android gallery manager, package `com.sohail.sift`, repo `F:\sohail\IMAGE SORTER`, GitHub `sohail-bhai/SIFT`, branch `main`). Read this file, then `docs/PROJECT_STATE.md`, `docs/KNOWN_ISSUES.md`, `docs/IMPLEMENTATION_ROADMAP.md`, `docs/ARCHITECTURE.md`, and `docs/DECISION_LOG.md` before changing code. Do not push to GitHub without owner approval. Keep the app 100% offline (no INTERNET/ACCESS_NETWORK_STATE). No device/emulator is available; never claim runtime behavior without measurement.
 

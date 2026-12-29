@@ -75,6 +75,14 @@ Migrations: v1→v2 adds `screenshot_category`; v2→v3 creates `decision_log` a
 - **`ClutterRadar`** — opt-in scan: unsorted items dated strictly after the baseline, buckets for new screenshots, chat/download copies, blurry/dark, large videos; reports only.
 - **`GalleryWrapped`** — current-year recap from real items, decisions and weekly stats; excludes protected IDs and committed-trash items.
 
+## Release B.1 safety layer
+
+- **`DeletionGuard`** — pure fail-closed pre-request and post-confirmation validation shared by every destructive path (bin, permanent delete, batch, restored pending batch). Checks current identity, decisions, protected IDs/folders, access, concurrency and retention requirements (fresh SHA-256 for verified copies).
+- **`StorageAccountingRules`** — pure mapping of removals to `TRASHED` / `REMOVED_CONFIRMED` / `UNKNOWN` / `STILL_PRESENT`, ledger merge and observed free-space delta. SQLite v8 adds `removal_ledger`; old `COMMITTED_TRASH` rows backfill as `TRASHED`.
+- **`ProtectionPolicy`** — one documented split between deletion protection (cleanup/Wrapped/Radar/execution exclude hard-protected) and visibility privacy (browsing/search/smart collections/Time Machine aggregates keep protected items visible).
+- **`PrivacyInspector` coverage** — `InspectionCoverage` + nullable risk + limitations; no findings on incomplete coverage means unknown.
+- **`CleanupPlanner` global retention** — exact/similar keepers are reserved across all rules; `filterStillSafe` rechecks candidate/keeper identity facts, decisions, protection, deletion-set membership and digests.
+
 ## UI structure
 
 - `MainActivity` + `SiftAppRoot`: permissions, app lock (device credential, delayed relock), secure flag from `onCreate`, snackbar banners, backup SAF launchers, screen routing, modal sheets (detail, share, album, settings, Autopilot, Screenshot inbox, Search).

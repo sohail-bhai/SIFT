@@ -46,6 +46,10 @@ import com.sohail.sift.domain.CleanupRequest
 import com.sohail.sift.domain.CleanupSimulationOption
 import com.sohail.sift.domain.CleanupSimulator
 import com.sohail.sift.domain.ClutterRadar
+import com.sohail.sift.domain.DeletionGuard
+import com.sohail.sift.domain.DeletionGuardResult
+import com.sohail.sift.domain.DestructiveMode
+import com.sohail.sift.domain.InspectionCoverage
 import com.sohail.sift.domain.ExactDuplicateFinder
 import com.sohail.sift.domain.ExactDigest
 import com.sohail.sift.domain.Formatters
@@ -61,6 +65,11 @@ import com.sohail.sift.domain.PrivacyReport
 import com.sohail.sift.domain.PrivacySignals
 import com.sohail.sift.domain.ProtectionEngine
 import com.sohail.sift.domain.RadarReport
+import com.sohail.sift.domain.RemovalLedgerEntry
+import com.sohail.sift.domain.RemovalOutcome
+import com.sohail.sift.domain.RetentionRequirement
+import com.sohail.sift.domain.StorageAccountingRules
+import com.sohail.sift.domain.StorageAccountingSummary
 import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.domain.SavedCleanupPlans
 import com.sohail.sift.domain.ScreenshotFacts
@@ -160,7 +169,11 @@ data class SiftUiState(
     val totalUnsortedCount: Int = 0,
     val totalKeptCount: Int = 0,
     val totalMaybeCount: Int = 0,
+    /** Legacy total kept only for old tests. Not shown as freed space in the UI. */
     val totalCommittedReclaimedBytes: Long = 0L,
+    val removalLedger: List<RemovalLedgerEntry> = emptyList(),
+    val storageAccounting: StorageAccountingSummary = StorageAccountingSummary(),
+    val hasLoadedSettings: Boolean = false,
     val protectedIds: Set<Long> = emptySet(),
     val digests: Map<Long, ExactDigest> = emptyMap(),
     val screenshotFacts: Map<Long, ScreenshotFacts> = emptyMap(),
@@ -236,7 +249,12 @@ class SiftViewModel(
     val effects: SharedFlow<SiftUiEffect> = _effects.asSharedFlow()
 
     private var analysisJob: Job? = null
+    private var refreshJob: Job? = null
+    private var refreshGeneration: Int = 0
     private var recomputeJob: Job? = null
+    private var recomputeToken: Int = 0
+    private var trashOperationInFlight: Boolean = false
+    private var pendingRetentionRequirements: Map<Long, RetentionRequirement> = emptyMap()
     private var launchDeckJob: Job? = null
     private var searchJob: Job? = null
     private var searchDeckIds: Set<Long>? = null
@@ -271,7 +289,7 @@ class SiftViewModel(
             settingsRepository.settingsFlow.collect { settings ->
                 val previous = _uiState.value.settings
                 val wasLocked = previous.appLockEnabled
-                _uiState.update { it.copy(settings = settings) }
+                _uiState.update { it.copy(settings = settings, hasLoadedSettings = true) }
                 if (wasLocked != settings.appLockEnabled) {
                     publishWidgetUpdate(_uiState.value)
                 }
@@ -307,109 +325,157 @@ class SiftViewModel(
 
     fun refreshLibrary() {
         if (_uiState.value.accessLevel == MediaAccessLevel.NONE) return
-        viewModelScope.launch {
+        val generation = ++refreshGeneration
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingGallery = true) }
             try {
-            val media = galleryDataSource.loadGalleryMedia()
-            cameraNames.clear()
-            cameraCheckedIds.clear()
-            val rawDecisions = triageStore.getAllDecisions()
-            // Only show items Sift itself committed to Phone Trash.
-            val phoneTrash = galleryDataSource.loadPhoneTrashMedia().filter {
-                rawDecisions[it.id] == TriageDecision.COMMITTED_TRASH
-            }
-            // If a previously trashed item is back in the gallery (restored outside Sift),
-            // clear its stale COMMITTED_TRASH decision so it is visible again.
-            val galleryIds = media.mapTo(HashSet(media.size)) { it.id }
-            val restoredOutsideIds = rawDecisions.filter { (id, decision) ->
-                decision == TriageDecision.COMMITTED_TRASH && id in galleryIds
-            }.keys
-            if (restoredOutsideIds.isNotEmpty()) {
-                for (id in restoredOutsideIds) {
-                    triageStore.removeDecision(id)
+                val media = galleryDataSource.loadGalleryMedia()
+                if (generation != refreshGeneration) return@launch
+                val loadIncomplete = galleryDataSource.lastLoadWasIncomplete()
+                val access = _uiState.value.accessLevel
+                // Only a complete FULL load can prune caches, clear committed history or record a snapshot.
+                val fullReliable = access == MediaAccessLevel.FULL && !loadIncomplete
+                cameraNames.clear()
+                cameraCheckedIds.clear()
+                val rawDecisions = triageStore.getAllDecisions()
+                // Only show items Sift itself committed to Phone Trash.
+                val phoneTrash = runCatching { galleryDataSource.loadPhoneTrashMedia() }
+                    .getOrDefault(emptyList())
+                    .filter { rawDecisions[it.id] == TriageDecision.COMMITTED_TRASH }
+                // If a previously trashed item is back in the gallery (restored outside Sift),
+                // clear its stale COMMITTED_TRASH decision. Only trust this on a complete load.
+                val galleryIds = media.mapTo(HashSet(media.size)) { it.id }
+                val restoredOutsideIds = if (fullReliable) {
+                    rawDecisions.filter { (id, decision) ->
+                        decision == TriageDecision.COMMITTED_TRASH && id in galleryIds
+                    }.keys
+                } else {
+                    emptySet()
                 }
-            }
-            val storedDecisions = if (restoredOutsideIds.isEmpty()) {
-                rawDecisions
-            } else {
-                rawDecisions - restoredOutsideIds
-            }
-            // Cache hygiene: only prune when the app can see the full library.
-            val pruneStale = _uiState.value.accessLevel == MediaAccessLevel.FULL
-            if (pruneStale) {
-                triageStore.pruneInsights(galleryIds)
-                triageStore.pruneDigests(galleryIds)
-                triageStore.pruneScreenshotFacts(galleryIds)
-            }
-            val rawInsights = triageStore.getAllInsights()
-            val storedInsights = if (pruneStale) rawInsights.filterKeys { it in galleryIds } else rawInsights
-            val rawDigests = triageStore.getAllDigests()
-            val storedDigests = if (pruneStale) rawDigests.filterKeys { it in galleryIds } else rawDigests
-            val rawFacts = triageStore.getScreenshotFacts()
-            val storedFacts = if (pruneStale) rawFacts.filterKeys { it in galleryIds } else rawFacts
-            val storedSavedPlans = triageStore.getSavedPlans()
-            val storedProtectedIds = triageStore.getProtectedIds()
-            protectedIds = storedProtectedIds
-            val committedBytes = triageStore.getTotalCommittedReclaimedBytes()
-            val weekly = reloadWeeklyStats()
-            val storedSnapshots = triageStore.getGallerySnapshots()
-            val snapshotNowMs = nowProvider()
-            val activeForSnapshot = media.filter {
-                storedDecisions[it.id] != TriageDecision.COMMITTED_TRASH
-            }
-            val monthRecord = GallerySnapshotRecord(
-                monthKey = Formatters.formatMonthKey(snapshotNowMs, zoneId),
-                totalCount = activeForSnapshot.size,
-                totalBytes = activeForSnapshot.sumOf { it.sizeBytes },
-                unsortedCount = activeForSnapshot.count { storedDecisions[it.id] == null },
-                recordedAtMs = snapshotNowMs
-            )
-            if (!GalleryTimeMachine.hasSameSnapshot(storedSnapshots, monthRecord)) {
-                runCatching { triageStore.upsertGallerySnapshot(monthRecord) }
-            }
-            gallerySnapshots = GalleryTimeMachine.mergeSnapshot(storedSnapshots, monthRecord)
+                if (restoredOutsideIds.isNotEmpty()) {
+                    for (id in restoredOutsideIds) {
+                        triageStore.removeDecision(id)
+                    }
+                }
+                val storedDecisions = if (restoredOutsideIds.isEmpty()) {
+                    rawDecisions
+                } else {
+                    rawDecisions - restoredOutsideIds
+                }
+                val pruneStale = fullReliable
+                if (pruneStale) {
+                    triageStore.pruneInsights(galleryIds)
+                    triageStore.pruneDigests(galleryIds)
+                    triageStore.pruneScreenshotFacts(galleryIds)
+                }
+                val mediaMap = withContext(computeDispatcher) { media.associateBy { it.id } }
+                // Cached rows must match the current file identity. A reused media id with a new
+                // date/size is a different file and must not reuse old insight, digest or facts.
+                val rawInsights = triageStore.getAllInsights()
+                val storedInsights = rawInsights.filter { (id, insight) ->
+                    val item = mediaMap[id]
+                    when {
+                        item != null -> insight.dateModifiedSec == item.dateModifiedSec
+                        pruneStale -> false
+                        else -> true
+                    }
+                }
+                val rawDigests = triageStore.getAllDigests()
+                val storedDigests = rawDigests.filter { (id, digest) ->
+                    val item = mediaMap[id]
+                    when {
+                        item != null -> digest.matches(item)
+                        pruneStale -> false
+                        else -> true
+                    }
+                }
+                val rawFacts = triageStore.getScreenshotFacts()
+                val storedFacts = rawFacts.filter { (id, _) ->
+                    val item = mediaMap[id]
+                    when {
+                        item != null -> {
+                            val insight = storedInsights[id]
+                            insight == null || insight.dateModifiedSec == item.dateModifiedSec
+                        }
+                        pruneStale -> false
+                        else -> true
+                    }
+                }
+                val storedSavedPlans = triageStore.getSavedPlans()
+                val storedProtectedIds = triageStore.getProtectedIds()
+                protectedIds = storedProtectedIds
+                val committedBytes = triageStore.getTotalCommittedReclaimedBytes()
+                val ledger = runCatching { triageStore.getRemovalLedger() }.getOrDefault(emptyList())
+                val weekly = reloadWeeklyStats()
+                val storedSnapshots = triageStore.getGallerySnapshots()
+                if (fullReliable) {
+                    val snapshotNowMs = nowProvider()
+                    val activeForSnapshot = media.filter {
+                        storedDecisions[it.id] != TriageDecision.COMMITTED_TRASH
+                    }
+                    val monthRecord = GallerySnapshotRecord(
+                        monthKey = Formatters.formatMonthKey(snapshotNowMs, zoneId),
+                        totalCount = activeForSnapshot.size,
+                        totalBytes = activeForSnapshot.sumOf { it.sizeBytes },
+                        unsortedCount = activeForSnapshot.count { storedDecisions[it.id] == null },
+                        recordedAtMs = snapshotNowMs
+                    )
+                    if (!GalleryTimeMachine.hasSameSnapshot(storedSnapshots, monthRecord)) {
+                        runCatching { triageStore.upsertGallerySnapshot(monthRecord) }
+                    }
+                    gallerySnapshots = GalleryTimeMachine.mergeSnapshot(storedSnapshots, monthRecord)
+                } else {
+                    gallerySnapshots = storedSnapshots
+                }
 
-            mediaById = withContext(computeDispatcher) { media.associateBy { it.id } }
-            if (_uiState.value.settings.preferenceLearningEnabled) {
-                loadPreferenceProfile(_uiState.value, storedInsights)
-            } else {
-                preferenceProfile = PreferenceProfile()
-                _uiState.update {
-                    it.copy(
-                        preferenceProfile = PreferenceProfile(),
-                        preferenceSummary = PreferenceModel.summary(PreferenceProfile())
+                mediaById = mediaMap
+                if (_uiState.value.settings.preferenceLearningEnabled) {
+                    loadPreferenceProfile(_uiState.value, storedInsights)
+                } else {
+                    preferenceProfile = PreferenceProfile()
+                    _uiState.update {
+                        it.copy(
+                            preferenceProfile = PreferenceProfile(),
+                            preferenceSummary = PreferenceModel.summary(PreferenceProfile())
+                        )
+                    }
+                }
+                val snapshot = withContext(computeDispatcher) {
+                    computeDerivedSnapshot(media, storedDecisions, storedInsights, storedDigests, storedFacts, weekly)
+                }
+                if (generation != refreshGeneration) return@launch
+
+                _uiState.update { state ->
+                    applySnapshot(
+                        state.copy(
+                            isLoadingGallery = false,
+                            allMedia = media,
+                            phoneTrashMedia = phoneTrash,
+                            decisions = storedDecisions,
+                            insights = storedInsights,
+                            digests = storedDigests,
+                            screenshotFacts = storedFacts,
+                            savedPlans = storedSavedPlans,
+                            protectedIds = storedProtectedIds,
+                            weeklyStats = weekly,
+                            removalLedger = ledger,
+                            totalCommittedReclaimedBytes = committedBytes
+                        ),
+                        snapshot
                     )
                 }
-            }
-            val snapshot = withContext(computeDispatcher) {
-                computeDerivedSnapshot(media, storedDecisions, storedInsights, storedDigests, storedFacts, weekly)
-            }
-
-            _uiState.update { state ->
-                applySnapshot(
-                    state.copy(
-                        isLoadingGallery = false,
-                        allMedia = media,
-                        phoneTrashMedia = phoneTrash,
-                        decisions = storedDecisions,
-                        insights = storedInsights,
-                        digests = storedDigests,
-                        screenshotFacts = storedFacts,
-                        savedPlans = storedSavedPlans,
-                        protectedIds = storedProtectedIds,
-                        weeklyStats = weekly,
-                        totalCommittedReclaimedBytes = committedBytes
-                    ),
-                    snapshot
-                )
-            }
-            val loadError = galleryDataSource.consumeLastLoadError()
-            if (loadError != null) showBanner(loadError)
-            publishWidgetUpdate(_uiState.value)
-            refreshSmartCollectionsState()
-            if (_uiState.value.isSearchOpen) runSearch(_uiState.value.searchQueryText)
-            consumePendingWidgetQuickSprint()
-            startBackgroundAnalysis(media, storedInsights, storedDigests, storedFacts)
+                val loadError = galleryDataSource.consumeLastLoadError()
+                if (loadError != null) {
+                    showBanner(loadError)
+                } else if (loadIncomplete) {
+                    showBanner("Only part of the gallery could be read. Nothing was pruned.")
+                }
+                publishWidgetUpdate(_uiState.value)
+                refreshSmartCollectionsState()
+                if (_uiState.value.isSearchOpen) runSearch(_uiState.value.searchQueryText)
+                consumePendingWidgetQuickSprint()
+                startBackgroundAnalysis(media, storedInsights, storedDigests, storedFacts)
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (_: Throwable) {
@@ -645,7 +711,9 @@ class SiftViewModel(
                         similarClusters = state.similarClusters,
                         nowMs = nowProvider(),
                         zoneId = zoneId,
-                        preferenceProfile = if (state.settings.preferenceLearningEnabled) preferenceProfile else null
+                        preferenceProfile = if (state.settings.preferenceLearningEnabled) preferenceProfile else null,
+                        protectedIds = protectedIds,
+                        protectedFolders = state.settings.protectedFolders
                     )
                 }
                 MissionClassifier.applyDeckFilter(baseDeck, filter)
@@ -1179,31 +1247,103 @@ class SiftViewModel(
     }
 
     fun commitStagedItemsToPhoneTrash(selectedIds: Set<Long>? = null, permanent: Boolean = false) {
-        val staged = _uiState.value.stagedBinItems
+        if (trashOperationInFlight) {
+            showBanner("Another trash or delete request is still open.")
+            return
+        }
+        val stateSnapshot = _uiState.value
+        val staged = stateSnapshot.stagedBinItems
         val targets = if (selectedIds == null) staged else staged.filter { it.id in selectedIds }
         if (targets.isEmpty()) return
 
-        val batch = PendingTrashBatch(
-            mediaIds = targets.map { it.id },
-            bytesTotal = targets.sumOf { it.sizeBytes },
-            mode = if (permanent) PendingTrashMode.PERMANENT_DELETE else PendingTrashMode.MOVE_TO_PHONE_TRASH,
-            items = targets
-        )
-        _uiState.update { it.copy(pendingTrashBatch = batch) }
-        pendingTrashStore?.save(batch)
-
+        val mode = if (permanent) DestructiveMode.PERMANENT_DELETE else DestructiveMode.MOVE_TO_PHONE_TRASH
+        trashOperationInFlight = true
         viewModelScope.launch {
-            val result = if (permanent) {
-                trashCoordinator.requestPermanentDelete(targets.map { it.uriString })
-            } else {
-                trashCoordinator.requestMoveToTrash(targets.map { it.uriString })
+            var batchSaved = false
+            try {
+                val freshGallery = loadFreshGalleryOrNull()
+                val freshDecisions = runCatching { triageStore.getAllDecisions() }.getOrNull()
+                val storedProtected = runCatching { triageStore.getProtectedIds() }.getOrNull()
+                if (storedProtected == null) {
+                    trashOperationInFlight = false
+                    showBanner("Could not confirm protection state. Nothing was moved.")
+                    return@launch
+                }
+                val protectedNow = protectedIds + storedProtected
+                val foldersNow = _uiState.value.settings.protectedFolders
+                val retentions = collectRetentionRequirements(targets, stateSnapshot, freshGallery)
+                // Fresh full SHA-256 checks for verified identical copies; never trust cached hashes here.
+                val freshDigests = HashMap<Long, String?>()
+                for (requirement in retentions) {
+                    if (requirement.verifiedSha256 == null) continue
+                    targets.firstOrNull { it.id == requirement.candidateId }?.let { candidate ->
+                        freshDigests[requirement.candidateId] = galleryDataSource.readExactDigest(candidate)
+                    }
+                    freshGallery?.firstOrNull { it.id == requirement.retainedId }?.let { keeper ->
+                        freshDigests[requirement.retainedId] = galleryDataSource.readExactDigest(keeper)
+                    }
+                }
+                val verdict = withContext(computeDispatcher) {
+                    DeletionGuard.validateBeforeRequest(
+                        requestedIds = targets.mapTo(HashSet(targets.size)) { it.id },
+                        requestedSnapshots = targets,
+                        currentGallery = freshGallery,
+                        currentDecisions = freshDecisions,
+                        protectedIds = protectedNow,
+                        protectedFolders = foldersNow,
+                        accessLevel = _uiState.value.accessLevel,
+                        mode = mode,
+                        retentions = retentions,
+                        freshDigests = freshDigests,
+                        operationInFlight = false
+                    )
+                }
+                if (verdict is DeletionGuardResult.Rejected) {
+                    trashOperationInFlight = false
+                    showBanner(verdict.reason)
+                    return@launch
+                }
+                val allowed = (verdict as DeletionGuardResult.Allowed).items
+                val allowedIds = allowed.mapTo(HashSet(allowed.size)) { it.id }
+                val freeBefore = runCatching { galleryDataSource.readAvailableBytes() }.getOrNull()
+                val batch = PendingTrashBatch(
+                    mediaIds = allowed.map { it.id },
+                    bytesTotal = allowed.sumOf { it.sizeBytes },
+                    mode = if (permanent) PendingTrashMode.PERMANENT_DELETE else PendingTrashMode.MOVE_TO_PHONE_TRASH,
+                    items = allowed,
+                    retentions = retentions.filter { it.candidateId in allowedIds },
+                    freeSpaceBeforeBytes = freeBefore
+                )
+                _uiState.update { it.copy(pendingTrashBatch = batch) }
+                savePendingBatch(batch)
+                batchSaved = true
+                val result = if (permanent) {
+                    trashCoordinator.requestPermanentDelete(allowed.map { it.uriString })
+                } else {
+                    trashCoordinator.requestMoveToTrash(allowed.map { it.uriString })
+                }
+                handleTrashCoordinatorResult(result)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                trashOperationInFlight = false
+                throw cancel
+            } catch (_: Throwable) {
+                trashOperationInFlight = false
+                if (batchSaved) {
+                    _uiState.update { it.copy(pendingTrashBatch = null) }
+                    clearPendingBatch()
+                }
+                showBanner("Safety check could not finish. Nothing was moved.")
             }
-            handleTrashCoordinatorResult(result)
         }
     }
 
     fun restoreFromPhoneTrash(items: List<MediaItem>) {
         if (items.isEmpty()) return
+        if (trashOperationInFlight) {
+            showBanner("Another trash or delete request is still open.")
+            return
+        }
+        trashOperationInFlight = true
         val batch = PendingTrashBatch(
             mediaIds = items.map { it.id },
             bytesTotal = items.sumOf { it.sizeBytes },
@@ -1211,11 +1351,20 @@ class SiftViewModel(
             items = items
         )
         _uiState.update { it.copy(pendingTrashBatch = batch) }
-        pendingTrashStore?.save(batch)
-
         viewModelScope.launch {
-            val result = trashCoordinator.requestRestoreFromPhoneTrash(items.map { it.uriString })
-            handleTrashCoordinatorResult(result)
+            try {
+                savePendingBatch(batch)
+                val result = trashCoordinator.requestRestoreFromPhoneTrash(items.map { it.uriString })
+                handleTrashCoordinatorResult(result)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                trashOperationInFlight = false
+                throw cancel
+            } catch (_: Throwable) {
+                trashOperationInFlight = false
+                _uiState.update { it.copy(pendingTrashBatch = null) }
+                clearPendingBatch()
+                showBanner("Could not start the restore request.")
+            }
         }
     }
 
@@ -1228,9 +1377,10 @@ class SiftViewModel(
                 onTrashSystemConfirmed(confirmed = true)
             }
             is TrashCommitResult.Error -> {
+                trashOperationInFlight = false
                 val mode = _uiState.value.pendingTrashBatch?.mode
                 _uiState.update { it.copy(pendingTrashBatch = null) }
-                pendingTrashStore?.clear()
+                clearPendingBatch()
                 if (mode == PendingTrashMode.RESTORE_FROM_PHONE_TRASH ||
                     mode == PendingTrashMode.RESTORE_TIMESTAMPS ||
                     mode == PendingTrashMode.PERMANENT_DELETE
@@ -1242,154 +1392,339 @@ class SiftViewModel(
         }
     }
 
-    fun onTrashSystemConfirmed(confirmed: Boolean) {
-        val batch = _uiState.value.pendingTrashBatch ?: pendingTrashStore?.load() ?: return
-        _uiState.update { it.copy(pendingTrashBatch = null) }
+    private suspend fun loadFreshGalleryOrNull(): List<MediaItem>? {
+        val fresh = runCatching { galleryDataSource.loadGalleryMedia() }.getOrNull() ?: return null
+        if (galleryDataSource.lastLoadWasIncomplete()) return null
+        return fresh
+    }
 
-        if (!confirmed) {
-            pendingTrashStore?.clear()
-            if (batch.mode == PendingTrashMode.PERMANENT_DELETE) {
-                // Legacy delete may have partially removed items before cancel.
-                refreshLibrary()
-                showBanner("Delete cancelled — gallery refreshed")
-            } else if (batch.mode != PendingTrashMode.RESTORE_TIMESTAMPS) {
-                showBanner("Cancelled — items stay safely in your Bin")
+    private suspend fun savePendingBatch(batch: PendingTrashBatch) {
+        val store = pendingTrashStore ?: return
+        withContext(Dispatchers.IO) { store.save(batch) }
+    }
+
+    private suspend fun clearPendingBatch() {
+        val store = pendingTrashStore ?: return
+        withContext(Dispatchers.IO) { store.clear() }
+    }
+
+    private suspend fun loadPendingBatch(): PendingTrashBatch? {
+        val store = pendingTrashStore ?: return null
+        return withContext(Dispatchers.IO) { store.load() }
+    }
+
+    private suspend fun collectRetentionRequirements(
+        targets: List<MediaItem>,
+        stateSnapshot: SiftUiState,
+        freshGallery: List<MediaItem>?
+    ): List<RetentionRequirement> {
+        val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
+        val byCandidate = LinkedHashMap<Long, RetentionRequirement>()
+        for (candidate in stateSnapshot.cleanupPlan.selectedItems) {
+            val keeperId = candidate.retainedMediaId ?: continue
+            if (candidate.item.id !in targetIds) continue
+            byCandidate[candidate.item.id] = RetentionRequirement(
+                candidateId = candidate.item.id,
+                retainedId = keeperId,
+                verifiedSha256 = if (candidate.category == CleanupCategory.VERIFIED_IDENTICAL) {
+                    candidate.verifiedDigest
+                } else {
+                    null
+                },
+                retainedSizeBytes = candidate.retainedSizeBytes,
+                retainedModifiedSec = candidate.retainedModifiedSec
+            )
+        }
+        for (id in targetIds) {
+            pendingRetentionRequirements[id]?.let { requirement ->
+                if (requirement.candidateId == id) byCandidate.putIfAbsent(id, requirement)
             }
+        }
+        val freshById = freshGallery?.associateBy { it.id }.orEmpty()
+        for (cluster in stateSnapshot.similarClusters) {
+            val keeper = cluster.items.firstOrNull { it.id == cluster.sharpestMediaId }
+                ?: cluster.items.maxByOrNull { stateSnapshot.insights[it.id]?.sharpnessScore ?: 0.0 }
+                ?: continue
+            for (item in cluster.items) {
+                if (item.id !in targetIds || item.id == keeper.id) continue
+                if (item.id in byCandidate) continue
+                val keeperLive = freshById[keeper.id] ?: keeper
+                byCandidate[item.id] = RetentionRequirement(
+                    candidateId = item.id,
+                    retainedId = keeper.id,
+                    verifiedSha256 = null,
+                    retainedSizeBytes = keeperLive.sizeBytes,
+                    retainedModifiedSec = keeperLive.dateModifiedSec
+                )
+            }
+        }
+        return byCandidate.values.toList()
+    }
+
+    private fun buildRemovalBanner(
+        batch: PendingTrashBatch,
+        entries: List<RemovalLedgerEntry>,
+        observedDelta: Long?,
+        mode: DestructiveMode
+    ): String {
+        val trashed = entries.filter { it.outcome == RemovalOutcome.TRASHED }.sumOf { it.sizeBytes }
+        val confirmed = entries.filter { it.outcome == RemovalOutcome.REMOVED_CONFIRMED }.sumOf { it.sizeBytes }
+        val unknown = entries.filter { it.outcome == RemovalOutcome.UNKNOWN }.sumOf { it.sizeBytes }
+        val stillPresent = entries.filter { it.outcome == RemovalOutcome.STILL_PRESENT }.sumOf { it.sizeBytes }
+        val base = if (mode == DestructiveMode.MOVE_TO_PHONE_TRASH) {
+            "Moved ${batch.mediaIds.size} items to Phone Trash · " +
+                "${Formatters.formatBytes(trashed)} recoverable for 30 days (not freed yet)"
+        } else when {
+            unknown > 0 ->
+                "Delete finished for ${batch.mediaIds.size} items · ${Formatters.formatBytes(unknown)} not verified"
+            stillPresent > 0 ->
+                "Delete finished · ${Formatters.formatBytes(stillPresent)} still in gallery"
+            else ->
+                "Deleted ${batch.mediaIds.size} items · ${Formatters.formatBytes(confirmed)} removed (confirmed)"
+        }
+        return if (mode == DestructiveMode.PERMANENT_DELETE && confirmed > 0L && observedDelta != null) {
+            val sign = if (observedDelta >= 0L) "+" else "-"
+            "$base · device free space $sign${Formatters.formatBytes(kotlin.math.abs(observedDelta))}"
+        } else {
+            base
+        }
+    }
+
+    private suspend fun finalizeDestructiveBatch(batch: PendingTrashBatch, now: Long) {
+        val mode = if (batch.mode == PendingTrashMode.PERMANENT_DELETE) {
+            DestructiveMode.PERMANENT_DELETE
+        } else {
+            DestructiveMode.MOVE_TO_PHONE_TRASH
+        }
+        val freshGallery = loadFreshGalleryOrNull()
+        val freshTrash = runCatching { galleryDataSource.loadPhoneTrashMediaOrNull() }.getOrNull()
+        val freshDecisions = runCatching { triageStore.getAllDecisions() }.getOrNull()
+        val storedProtected = runCatching { triageStore.getProtectedIds() }.getOrNull()
+        val access = _uiState.value.accessLevel
+        val folders = _uiState.value.settings.protectedFolders
+        if (storedProtected == null) {
+            clearPendingBatch()
+            showBanner("Could not confirm protection state. Nothing was recorded.")
+            refreshLibrary()
             return
         }
+        val verdict = withContext(computeDispatcher) {
+            DeletionGuard.validateAfterConfirmation(
+                batchItems = batch.items,
+                currentGallery = freshGallery,
+                phoneTrash = freshTrash,
+                currentDecisions = freshDecisions,
+                protectedIds = protectedIds + storedProtected,
+                protectedFolders = folders,
+                accessLevel = access,
+                retentions = batch.retentions,
+                mode = mode,
+                operationInFlight = false
+            )
+        }
+        if (verdict is DeletionGuardResult.Rejected) {
+            clearPendingBatch()
+            showBanner(verdict.reason)
+            // A partial or unreadable refresh right after rejection would replace the
+            // honest verification warning with a generic banner. Keep the warning visible.
+            if (freshGallery != null) refreshLibrary()
+            return
+        }
+        val entries = StorageAccountingRules.classifyAfterConfirmation(batch.items, mode, freshGallery, now)
+        triageStore.upsertRemovalLedger(entries)
+        val decisionEntries = batch.items.map { item ->
+            Triple(item.id, TriageDecision.COMMITTED_TRASH, item.sizeBytes)
+        }
+        triageStore.upsertDecisions(decisionEntries, now)
+        val committedTotal = triageStore.getTotalCommittedReclaimedBytes()
+        val removedSet = batch.mediaIds.toSet()
+        val nextMedia = withContext(computeDispatcher) {
+            _uiState.value.allMedia.filterNot { it.id in removedSet }
+        }
+        mediaById = withContext(computeDispatcher) { nextMedia.associateBy { it.id } }
+        val nextDecisions = _uiState.value.decisions.toMutableMap().apply {
+            removedSet.forEach { put(it, TriageDecision.COMMITTED_TRASH) }
+        }
+        val observedBefore = batch.freeSpaceBeforeBytes
+        val observedAfter = runCatching { galleryDataSource.readAvailableBytes() }.getOrNull()
+        val observedDelta = StorageAccountingRules.observedFreeSpaceDelta(observedBefore, observedAfter)
+        val snapshot = withContext(computeDispatcher) {
+            computeDerivedSnapshot(
+                nextMedia,
+                nextDecisions,
+                _uiState.value.insights,
+                _uiState.value.digests,
+                _uiState.value.screenshotFacts
+            )
+        }
+        _uiState.update { state ->
+            val mergedLedger = StorageAccountingRules.mergeLedger(state.removalLedger, entries)
+            applySnapshot(
+                state.copy(
+                    allMedia = nextMedia,
+                    decisions = nextDecisions,
+                    removalLedger = mergedLedger,
+                    totalCommittedReclaimedBytes = committedTotal,
+                    storageAccounting = state.storageAccounting.copy(
+                        observedFreeSpaceDeltaBytes = observedDelta
+                    )
+                ),
+                snapshot
+            )
+        }
+        showBanner(buildRemovalBanner(batch, entries, observedDelta, mode))
+                                clearPendingBatch()
+        refreshLibrary()
+    }
 
-        val now = nowProvider()
-
+    fun onTrashSystemConfirmed(confirmed: Boolean) {
         viewModelScope.launch {
-            if (batch.mode == PendingTrashMode.PERMANENT_DELETE) {
-                val finished = trashCoordinator.finishPermanentDelete(batch.items.map { it.uriString })
-                if (finished is TrashCommitResult.RequiresConfirmation) {
-                    _uiState.update { it.copy(pendingTrashBatch = batch) }
-                    pendingTrashStore?.save(batch)
-                    _effects.emit(SiftUiEffect.LaunchIntentSender(finished.intentSender))
-                    return@launch
-                }
-                if (finished is TrashCommitResult.Error) {
-                    pendingTrashStore?.clear()
-                    showBanner(finished.message)
-                    refreshLibrary()
-                    return@launch
-                }
+            val batch = _uiState.value.pendingTrashBatch
+                ?: loadPendingBatch()
+            if (batch == null) {
+                trashOperationInFlight = false
+                return@launch
             }
-            if (batch.mode != PendingTrashMode.RESTORE_TIMESTAMPS) {
-                pendingTrashStore?.clear()
-            }
-            when (batch.mode) {
-                PendingTrashMode.MOVE_TO_PHONE_TRASH,
-                PendingTrashMode.PERMANENT_DELETE -> {
-                    val entries = batch.mediaIds.map { id ->
-                        Triple(id, TriageDecision.COMMITTED_TRASH, mediaById[id]?.sizeBytes ?: 0L)
-                    }
-                    triageStore.upsertDecisions(entries, now)
-                    val committedTotal = triageStore.getTotalCommittedReclaimedBytes()
-                    val removedSet = batch.mediaIds.toSet()
+            _uiState.update { it.copy(pendingTrashBatch = null) }
 
-                    val nextMedia = withContext(computeDispatcher) {
-                        _uiState.value.allMedia.filterNot { it.id in removedSet }
-                    }
-                    mediaById = withContext(computeDispatcher) { nextMedia.associateBy { it.id } }
-                    val nextDecisions = _uiState.value.decisions.toMutableMap().apply {
-                        removedSet.forEach { put(it, TriageDecision.COMMITTED_TRASH) }
-                    }
-                    val snapshot = withContext(computeDispatcher) {
-                        computeDerivedSnapshot(
-                            nextMedia,
-                            nextDecisions,
-                            _uiState.value.insights,
-                            _uiState.value.digests,
-                            _uiState.value.screenshotFacts
-                        )
-                    }
-
-                    _uiState.update { state ->
-                        applySnapshot(
-                            state.copy(
-                                allMedia = nextMedia,
-                                decisions = nextDecisions,
-                                totalCommittedReclaimedBytes = committedTotal
-                            ),
-                            snapshot
-                        )
-                    }
-                    val verb = if (batch.mode == PendingTrashMode.PERMANENT_DELETE) "Deleted" else "Moved to Phone Trash"
-                    val verifiedFreed = verifyFreedBytes(batch.items)
-                    showBanner("$verb ${batch.mediaIds.size} items · ${Formatters.formatBytes(verifiedFreed)} freed")
+            if (!confirmed) {
+                trashOperationInFlight = false
+                clearPendingBatch()
+                if (batch.mode == PendingTrashMode.PERMANENT_DELETE) {
+                    // Legacy delete may have partially removed items before cancel.
                     refreshLibrary()
+                    showBanner("Delete cancelled — gallery refreshed")
+                } else if (batch.mode != PendingTrashMode.RESTORE_TIMESTAMPS) {
+                    showBanner("Cancelled — items stay safely in your Bin")
                 }
-                PendingTrashMode.RESTORE_FROM_PHONE_TRASH -> {
-                    val freshMedia = runCatching { galleryDataSource.loadGalleryMedia() }.getOrDefault(emptyList())
-                    val timestampItems = batch.items.map { item ->
-                        val fresh = freshMedia.firstOrNull { it.uriString == item.uriString }
-                            ?: freshMedia.firstOrNull {
-                                it.displayName == item.displayName &&
-                                    it.sizeBytes == item.sizeBytes &&
-                                    it.bucketName == item.bucketName
-                            }
-                        val targetId = fresh?.id ?: item.id
-                        triageStore.upsertDecision(targetId, TriageDecision.KEPT, fresh?.sizeBytes ?: item.sizeBytes, now)
-                        if (fresh != null && fresh.uriString != item.uriString) {
-                            item.copy(
-                                id = fresh.id,
-                                uriString = fresh.uriString,
-                                sizeBytes = fresh.sizeBytes,
-                                displayName = fresh.displayName,
-                                bucketName = fresh.bucketName,
-                                relativePath = fresh.relativePath
-                            )
-                        } else {
-                            item
+                return@launch
+            }
+
+            val now = nowProvider()
+            try {
+                if (batch.mode == PendingTrashMode.PERMANENT_DELETE) {
+                    val finished = trashCoordinator.finishPermanentDelete(batch.items.map { it.uriString })
+                    if (finished is TrashCommitResult.RequiresConfirmation) {
+                        _uiState.update { it.copy(pendingTrashBatch = batch) }
+                        savePendingBatch(batch)
+                        _effects.emit(SiftUiEffect.LaunchIntentSender(finished.intentSender))
+                        return@launch
+                    }
+                    if (finished is TrashCommitResult.Error) {
+                        trashOperationInFlight = false
+                        clearPendingBatch()
+                        showBanner(finished.message)
+                        refreshLibrary()
+                        return@launch
+                    }
+                }
+                when (batch.mode) {
+                    PendingTrashMode.MOVE_TO_PHONE_TRASH,
+                    PendingTrashMode.PERMANENT_DELETE -> {
+                        try {
+                            finalizeDestructiveBatch(batch, now)
+                        } finally {
+                            trashOperationInFlight = false
                         }
                     }
-                    val timestampEntries = timestampItems.map { item ->
-                        RestoredMediaTimestamp(
-                            uriString = item.uriString,
-                            dateTakenMs = item.dateTakenMs,
-                            dateModifiedSec = item.dateModifiedSec
-                        )
-                    }
-                    val timestampResult = trashCoordinator.applyRestoredTimestamps(timestampEntries)
-                    if (timestampResult is TrashCommitResult.RequiresConfirmation) {
-                        val timestampBatch = PendingTrashBatch(
-                            mediaIds = timestampItems.map { it.id },
-                            bytesTotal = batch.bytesTotal,
-                            mode = PendingTrashMode.RESTORE_TIMESTAMPS,
-                            items = timestampItems
-                        )
-                        _uiState.update { it.copy(pendingTrashBatch = timestampBatch) }
-                        pendingTrashStore?.save(timestampBatch)
-                        _effects.emit(SiftUiEffect.LaunchIntentSender(timestampResult.intentSender))
-                    } else {
-                        pendingTrashStore?.clear()
-                    }
-                    showBanner("Restored ${batch.mediaIds.size} items to gallery")
-                    refreshLibrary()
-                }
-                PendingTrashMode.RESTORE_TIMESTAMPS -> {
-                    if (batch.items.isNotEmpty()) {
-                        val timestampResult = trashCoordinator.applyRestoredTimestamps(
-                            batch.items.map { item ->
-                                RestoredMediaTimestamp(
-                                    uriString = item.uriString,
-                                    dateTakenMs = item.dateTakenMs,
-                                    dateModifiedSec = item.dateModifiedSec
-                                )
-                            }
-                        )
-                        if (timestampResult is TrashCommitResult.RequiresConfirmation) {
-                            _uiState.update { it.copy(pendingTrashBatch = batch) }
-                            pendingTrashStore?.save(batch)
-                            _effects.emit(SiftUiEffect.LaunchIntentSender(timestampResult.intentSender))
+                    PendingTrashMode.RESTORE_FROM_PHONE_TRASH -> {
+                        trashOperationInFlight = false
+                        val freshMedia = loadFreshGalleryOrNull()
+                        if (freshMedia == null) {
+                            clearPendingBatch()
+                            showBanner("Couldn't verify restored items. Gallery refreshed.")
+                            refreshLibrary()
                             return@launch
                         }
+                        val timestampItems = batch.items.map { item ->
+                            val byUri = freshMedia.firstOrNull { it.uriString == item.uriString }
+                            val fallbackMatches = if (byUri == null) {
+                                freshMedia.filter {
+                                    it.displayName == item.displayName &&
+                                        it.sizeBytes == item.sizeBytes &&
+                                        it.bucketName == item.bucketName
+                                }
+                            } else {
+                                emptyList()
+                            }
+                            // Only use a fallback match when it is unique.
+                            val fresh = byUri ?: fallbackMatches.singleOrNull()
+                            if (fresh != null) {
+                                triageStore.upsertDecision(
+                                    fresh.id,
+                                    TriageDecision.KEPT,
+                                    fresh.sizeBytes,
+                                    now
+                                )
+                            }
+                            if (fresh != null && fresh.uriString != item.uriString) {
+                                item.copy(
+                                    id = fresh.id,
+                                    uriString = fresh.uriString,
+                                    sizeBytes = fresh.sizeBytes,
+                                    displayName = fresh.displayName,
+                                    bucketName = fresh.bucketName,
+                                    relativePath = fresh.relativePath
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                        val timestampEntries = timestampItems.map { item ->
+                            RestoredMediaTimestamp(
+                                uriString = item.uriString,
+                                dateTakenMs = item.dateTakenMs,
+                                dateModifiedSec = item.dateModifiedSec
+                            )
+                        }
+                        val timestampResult = trashCoordinator.applyRestoredTimestamps(timestampEntries)
+                        if (timestampResult is TrashCommitResult.RequiresConfirmation) {
+                            val timestampBatch = PendingTrashBatch(
+                                mediaIds = timestampItems.map { it.id },
+                                bytesTotal = batch.bytesTotal,
+                                mode = PendingTrashMode.RESTORE_TIMESTAMPS,
+                                items = timestampItems
+                            )
+                            _uiState.update { it.copy(pendingTrashBatch = timestampBatch) }
+                            savePendingBatch(timestampBatch)
+                            _effects.emit(SiftUiEffect.LaunchIntentSender(timestampResult.intentSender))
+                        } else {
+                            clearPendingBatch()
+                        }
+                        showBanner("Restored ${batch.mediaIds.size} items to gallery")
+                        refreshLibrary()
                     }
-                    pendingTrashStore?.clear()
-                    refreshLibrary()
+                    PendingTrashMode.RESTORE_TIMESTAMPS -> {
+                        trashOperationInFlight = false
+                        if (batch.items.isNotEmpty()) {
+                            val timestampResult = trashCoordinator.applyRestoredTimestamps(
+                                batch.items.map { item ->
+                                    RestoredMediaTimestamp(
+                                        uriString = item.uriString,
+                                        dateTakenMs = item.dateTakenMs,
+                                        dateModifiedSec = item.dateModifiedSec
+                                    )
+                                }
+                            )
+                            if (timestampResult is TrashCommitResult.RequiresConfirmation) {
+                                _uiState.update { it.copy(pendingTrashBatch = batch) }
+                                savePendingBatch(batch)
+                                _effects.emit(SiftUiEffect.LaunchIntentSender(timestampResult.intentSender))
+                                return@launch
+                            }
+                        }
+                        clearPendingBatch()
+                        refreshLibrary()
+                    }
                 }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                trashOperationInFlight = false
+                throw cancel
+            } catch (_: Throwable) {
+                trashOperationInFlight = false
+                clearPendingBatch()
+                showBanner("Couldn't finish the trash request. Gallery refreshed.")
+                refreshLibrary()
             }
         }
     }
@@ -1401,7 +1736,7 @@ class SiftViewModel(
             it.copy(
                 selectedDetailItem = item,
                 selectedDetailExif = null,
-                selectedDetailPrivacy = buildPrivacyReport(initialState, item, null)
+                selectedDetailPrivacy = buildPrivacyReport(initialState, item, null, exifChecked = false)
             )
         }
         viewModelScope.launch {
@@ -1410,7 +1745,7 @@ class SiftViewModel(
                 if (state.selectedDetailItem?.id == item.id) {
                     state.copy(
                         selectedDetailExif = exif,
-                        selectedDetailPrivacy = buildPrivacyReport(state, item, exif)
+                        selectedDetailPrivacy = buildPrivacyReport(state, item, exif, exifChecked = true)
                     )
                 } else {
                     state
@@ -1429,9 +1764,18 @@ class SiftViewModel(
     private fun buildPrivacyReport(
         state: SiftUiState,
         item: MediaItem,
-        exif: MediaExifDetails?
+        exif: MediaExifDetails?,
+        exifChecked: Boolean
     ): PrivacyReport {
         val facts = state.screenshotFacts[item.id]
+        val isScreenshot = MissionClassifier.isScreenshot(item)
+        val metadataCoverage = when {
+            item.isVideo -> InspectionCoverage.UNAVAILABLE
+            !exifChecked -> InspectionCoverage.PENDING
+            exif == null -> InspectionCoverage.FAILED
+            else -> InspectionCoverage.COMPLETE
+        }
+        val screenshotInspected = !isScreenshot || facts != null
         val insight = state.insights[item.id]
         val sha = state.digests[item.id]?.sha256.orEmpty()
         val exactCopies = if (sha.isBlank()) {
@@ -1446,7 +1790,7 @@ class SiftViewModel(
                 isVideo = item.isVideo,
                 hasLocationTag = exif?.hasLocationTag == true,
                 cameraModel = exif?.cameraModel,
-                isScreenshot = MissionClassifier.isScreenshot(item),
+                isScreenshot = isScreenshot,
                 containsOtpCode = facts?.containsOtpCode == true ||
                     insight?.screenshotCategory == ScreenshotCategory.OTP_CODE,
                 urlCount = facts?.urls?.size ?: 0,
@@ -1456,7 +1800,9 @@ class SiftViewModel(
                 referenceCodeCount = facts?.referenceCodes?.size ?: 0,
                 isChatOrDownloadCopy = MissionClassifier.isChatOrDownload(item),
                 exactCopyCount = exactCopies,
-                isProtected = item.id in state.protectedIds
+                isProtected = item.id in state.protectedIds,
+                metadataCoverage = metadataCoverage,
+                screenshotInspected = screenshotInspected
             )
         )
     }
@@ -1732,23 +2078,45 @@ class SiftViewModel(
                     digests = state.digests
                 )
             }
-            val verified = stillSafe.filter { candidate ->
+            val verifiedCandidates = stillSafe.filter { candidate ->
                 if (candidate.category != CleanupCategory.VERIFIED_IDENTICAL) return@filter true
                 val expected = candidate.verifiedDigest ?: return@filter false
                 val keeper = candidate.retainedMediaId?.let { itemsById[it] } ?: return@filter false
                 val candidateSha = galleryDataSource.readExactDigest(candidate.item)
                 val keeperSha = galleryDataSource.readExactDigest(keeper)
                 candidateSha != null && candidateSha == expected && keeperSha == expected
-            }.map { it.item }
-            if (verified.isEmpty()) {
+            }
+            if (verifiedCandidates.isEmpty()) {
                 showBanner("These items are already handled or protected")
             } else {
-                openReviewDeck(verified, "Autopilot review")
+                openReviewDeck(
+                    items = verifiedCandidates.map { it.item },
+                    title = "Autopilot review",
+                    candidates = verifiedCandidates
+                )
             }
         }
     }
 
-    private fun openReviewDeck(items: List<MediaItem>, title: String) {
+    private fun openReviewDeck(
+        items: List<MediaItem>,
+        title: String,
+        candidates: List<com.sohail.sift.domain.CleanupCandidate> = emptyList()
+    ) {
+        pendingRetentionRequirements = candidates.mapNotNull { candidate ->
+            val keeperId = candidate.retainedMediaId ?: return@mapNotNull null
+            candidate.item.id to RetentionRequirement(
+                candidateId = candidate.item.id,
+                retainedId = keeperId,
+                verifiedSha256 = if (candidate.category == CleanupCategory.VERIFIED_IDENTICAL) {
+                    candidate.verifiedDigest
+                } else {
+                    null
+                },
+                retainedSizeBytes = candidate.retainedSizeBytes,
+                retainedModifiedSec = candidate.retainedModifiedSec
+            )
+        }.toMap()
         autopilotDeckIds = items.mapTo(HashSet(items.size)) { it.id }
         val mission = CleanupMission(
             id = MISSION_AUTOPILOT_REVIEW,
@@ -1830,19 +2198,23 @@ class SiftViewModel(
                 protectedFolders = state.settings.protectedFolders,
                 digests = state.digests
             )
-            val verified = stillSafe.filter { candidate ->
+            val verifiedCandidates = stillSafe.filter { candidate ->
                 if (candidate.category != CleanupCategory.VERIFIED_IDENTICAL) return@filter true
                 val expected = candidate.verifiedDigest ?: return@filter false
                 val keeper = candidate.retainedMediaId?.let { itemsById[it] } ?: return@filter false
                 val candidateSha = galleryDataSource.readExactDigest(candidate.item)
                 val keeperSha = galleryDataSource.readExactDigest(keeper)
                 candidateSha != null && candidateSha == expected && keeperSha == expected
-            }.map { it.item }
-            if (verified.isEmpty()) {
+            }
+            if (verifiedCandidates.isEmpty()) {
                 showBanner("Saved plan is no longer valid. Rebuild it in Autopilot.")
                 scheduleBackgroundRecompute()
             } else {
-                openReviewDeck(verified, "Saved plan · ${saved.name}")
+                openReviewDeck(
+                    items = verifiedCandidates.map { it.item },
+                    title = "Saved plan · ${saved.name}",
+                    candidates = verifiedCandidates
+                )
             }
         }
     }
@@ -2146,9 +2518,15 @@ class SiftViewModel(
             return
         }
         viewModelScope.launch {
+            // Protection is additive in both directions: import never removes current
+            // protected folders, even if the backup file has an older folder list.
+            val existingProtectedFolders = _uiState.value.settings.protectedFolders
             settingsRepository.replaceAllSettings(backup.settings)
+            val mergedProtectedFolders = existingProtectedFolders + backup.settings.protectedFolders
+            if (mergedProtectedFolders != backup.settings.protectedFolders) {
+                settingsRepository.setProtectedFolders(mergedProtectedFolders)
+            }
             triageStore.importDecisions(backup.decisions)
-            // Protection from a backup is additive: import never removes protection.
             for (id in backup.protectedIds) {
                 triageStore.setProtected(id, true)
             }
@@ -2174,17 +2552,6 @@ class SiftViewModel(
         }
     }
 
-    /** Sums only items that are really gone from the gallery after a trash or delete commit. */
-    private suspend fun verifyFreedBytes(items: List<MediaItem>): Long {
-        val fresh = runCatching { galleryDataSource.loadGalleryMedia() }.getOrNull()
-            ?: return items.sumOf { it.sizeBytes }
-        val freshIds = fresh.mapTo(HashSet(fresh.size)) { it.id }
-        val freshUris = fresh.mapTo(HashSet(fresh.size)) { it.uriString }
-        return items
-            .filter { it.id !in freshIds && it.uriString !in freshUris }
-            .sumOf { it.sizeBytes }
-    }
-
     fun openShareOptions(item: MediaItem) {
         // Always show the share options sheet so privacy choices stay visible.
         clearPendingUndo()
@@ -2193,7 +2560,7 @@ class SiftViewModel(
             it.copy(
                 pendingShareItem = item,
                 pendingShareExif = null,
-                pendingSharePrivacy = buildPrivacyReport(initialState, item, null)
+                pendingSharePrivacy = buildPrivacyReport(initialState, item, null, exifChecked = false)
             )
         }
         if (item.isVideo) return
@@ -2203,7 +2570,7 @@ class SiftViewModel(
                 if (state.pendingShareItem?.id == item.id) {
                     state.copy(
                         pendingShareExif = exif,
-                        pendingSharePrivacy = buildPrivacyReport(state, item, exif)
+                        pendingSharePrivacy = buildPrivacyReport(state, item, exif, exifChecked = true)
                     )
                 } else {
                     state
@@ -2482,9 +2849,11 @@ class SiftViewModel(
                     unsortedCount = state.totalUnsortedCount,
                     totalCount = state.totalPhotosCount,
                     videoBytes = state.storageBreakdown.videoBytes,
-                    reclaimedBytes = state.totalCommittedReclaimedBytes,
+                    reclaimedBytes = 0L,
                     streakDays = state.weeklyStats.streakDays,
-                    isLocked = state.settings.appLockEnabled
+                    isLocked = state.settings.appLockEnabled,
+                    trashedBytes = state.storageAccounting.trashedBytes,
+                    confirmedRemovedBytes = state.storageAccounting.confirmedRemovedBytes
                 )
             )
         }
@@ -2502,38 +2871,58 @@ class SiftViewModel(
     }
 
     private fun scheduleBackgroundRecompute() {
+        val token = ++recomputeToken
         recomputeJob?.cancel()
         recomputeJob = viewModelScope.launch {
-            val state = _uiState.value
-            val derived = withContext(computeDispatcher) {
-                computeDerivedSnapshot(
-                    state.allMedia,
-                    state.decisions,
-                    state.insights,
-                    state.digests,
-                    state.screenshotFacts
-                )
-            }
-            val weekly = reloadWeeklyStats()
-            var stale = false
-            _uiState.update { latest ->
-                val stillCurrent = latest.allMedia === state.allMedia &&
-                    latest.decisions === state.decisions &&
-                    latest.insights === state.insights
-                if (stillCurrent) {
-                    applySnapshot(latest.copy(weeklyStats = weekly), derived)
-                } else {
-                    stale = true
-                    latest
+            // Loop instead of re-launching from inside this job. The old code cancelled
+            // itself when a newer state arrived while computing.
+            while (kotlinx.coroutines.currentCoroutineContext().isActiveCompat()) {
+                val state = _uiState.value
+                val protectedIdsSnapshot = protectedIds
+                val foldersSnapshot = state.settings.protectedFolders
+                val derived = withContext(computeDispatcher) {
+                    computeDerivedSnapshot(
+                        state.allMedia,
+                        state.decisions,
+                        state.insights,
+                        state.digests,
+                        state.screenshotFacts,
+                        protectedIdsOverride = protectedIdsSnapshot,
+                        protectedFoldersOverride = foldersSnapshot
+                    )
                 }
-            }
-            publishWidgetUpdate(_uiState.value)
-            if (stale) {
-                recomputeJob = null
-                scheduleBackgroundRecompute()
+                val weekly = reloadWeeklyStats()
+                var stale = false
+                _uiState.update { latest ->
+                    val stillCurrent = token == recomputeToken &&
+                        latest.allMedia === state.allMedia &&
+                        latest.decisions === state.decisions &&
+                        latest.insights === state.insights &&
+                        latest.digests === state.digests &&
+                        latest.screenshotFacts === state.screenshotFacts &&
+                        latest.protectedIds == protectedIdsSnapshot &&
+                        latest.settings.protectedFolders == foldersSnapshot &&
+                        latest.autopilotTargetBytes == state.autopilotTargetBytes &&
+                        latest.autopilotMode == state.autopilotMode &&
+                        latest.autopilotExcluded == state.autopilotExcluded &&
+                        latest.settings.preferenceLearningEnabled == state.settings.preferenceLearningEnabled &&
+                        latest.settings.radarEnabled == state.settings.radarEnabled &&
+                        latest.settings.radarBaselineAtMs == state.settings.radarBaselineAtMs
+                    if (stillCurrent) {
+                        applySnapshot(latest.copy(weeklyStats = weekly), derived)
+                    } else {
+                        stale = true
+                        latest
+                    }
+                }
+                publishWidgetUpdate(_uiState.value)
+                if (!stale) break
             }
         }
     }
+
+    private fun kotlin.coroutines.CoroutineContext.isActiveCompat(): Boolean =
+        this[kotlinx.coroutines.Job]?.isActive != false
 
     private fun applyIncrementalDecisionChange(
         state: SiftUiState,
@@ -2583,7 +2972,9 @@ class SiftViewModel(
         insights: Map<Long, MediaInsight>,
         digests: Map<Long, ExactDigest>,
         screenshotFacts: Map<Long, ScreenshotFacts>,
-        weeklyStats: WeeklyActivityStats? = null
+        weeklyStats: WeeklyActivityStats? = null,
+        protectedIdsOverride: Set<Long>? = null,
+        protectedFoldersOverride: Set<String>? = null
     ): DerivedGallerySnapshot {
         val activeMedia = ArrayList<MediaItem>(allMedia.size)
         val stagedBin = mutableListOf<MediaItem>()
@@ -2632,6 +3023,8 @@ class SiftViewModel(
 
         val now = nowProvider()
         val settingsSnapshot = _uiState.value.settings
+        val protectedIdsSnapshot = protectedIdsOverride ?: protectedIds
+        val protectedFolders = protectedFoldersOverride ?: settingsSnapshot.protectedFolders
         val activePreferenceProfile = if (settingsSnapshot.preferenceLearningEnabled) {
             preferenceProfile
         } else {
@@ -2644,7 +3037,9 @@ class SiftViewModel(
             similarClusters = clusters,
             nowMs = now,
             zoneId = zoneId,
-            preferenceProfile = activePreferenceProfile
+            preferenceProfile = activePreferenceProfile,
+            protectedIds = protectedIdsSnapshot,
+            protectedFolders = protectedFolders
         )
         val months = MissionClassifier.buildMonthSummaries(
             items = activeMedia,
@@ -2660,13 +3055,12 @@ class SiftViewModel(
             decisions = decisions
         )
         val exactGroups = ExactDuplicateFinder.groupsFromDigests(activeMedia, digests)
-        val protectedFolders = _uiState.value.settings.protectedFolders
         val plan = CleanupPlanner.build(
             items = activeMedia,
             insights = insights,
             decisions = decisions,
             similarClusters = clusters,
-            protectedIds = protectedIds,
+            protectedIds = protectedIdsSnapshot,
             protectedFolders = protectedFolders,
             nowMs = now,
             request = CleanupRequest(
@@ -2682,7 +3076,7 @@ class SiftViewModel(
             decisions = decisions,
             similarClusters = clusters,
             exactDuplicateGroups = exactGroups,
-            protectedIds = protectedIds,
+            protectedIds = protectedIdsSnapshot,
             protectedFolders = protectedFolders,
             nowMs = now
         )
@@ -2706,16 +3100,19 @@ class SiftViewModel(
             decisions = decisions,
             isEnabled = settingsSnapshot.radarEnabled,
             baselineAtMs = settingsSnapshot.radarBaselineAtMs,
-            nowMs = now
+            nowMs = now,
+            protectedIds = protectedIdsSnapshot,
+            protectedFolders = protectedFolders
         )
         val wrappedRecap = GalleryWrapped.build(
             items = activeMedia,
             decisions = decisions,
             insights = insights,
             weeklyStats = weeklyStats ?: _uiState.value.weeklyStats,
-            protectedIds = protectedIds,
+            protectedIds = protectedIdsSnapshot,
             year = today.year,
-            zoneId = zoneId
+            zoneId = zoneId,
+            protectedFolders = protectedFolders
         )
 
         return DerivedGallerySnapshot(
@@ -2744,27 +3141,38 @@ class SiftViewModel(
     private fun applySnapshot(
         state: SiftUiState,
         snapshot: DerivedGallerySnapshot
-    ): SiftUiState = state.copy(
-        cleanupPlan = snapshot.cleanupPlan,
-        similarClusters = snapshot.similarClusters,
-        activeSimilarClusters = snapshot.activeSimilarClusters,
-        missions = snapshot.missions,
-        monthSummaries = snapshot.monthSummaries,
-        folderSummaries = snapshot.folderSummaries,
-        storageBreakdown = snapshot.storageBreakdown,
-        stagedBinItems = snapshot.stagedBinItems,
-        stagedBinBytes = snapshot.stagedBinBytes,
-        favoriteItems = snapshot.favoriteItems,
-        screenshotInbox = snapshot.screenshotInbox,
-        simulatorOptions = snapshot.simulatorOptions,
-        timeMachine = snapshot.timeMachine,
-        radarReport = snapshot.radarReport,
-        wrappedRecap = snapshot.wrappedRecap,
-        totalPhotosCount = snapshot.totalPhotosCount,
-        totalUnsortedCount = snapshot.totalUnsortedCount,
-        totalKeptCount = snapshot.totalKeptCount,
-        totalMaybeCount = snapshot.totalMaybeCount
-    )
+    ): SiftUiState {
+        val updated = state.copy(
+            cleanupPlan = snapshot.cleanupPlan,
+            similarClusters = snapshot.similarClusters,
+            activeSimilarClusters = snapshot.activeSimilarClusters,
+            missions = snapshot.missions,
+            monthSummaries = snapshot.monthSummaries,
+            folderSummaries = snapshot.folderSummaries,
+            storageBreakdown = snapshot.storageBreakdown,
+            stagedBinItems = snapshot.stagedBinItems,
+            stagedBinBytes = snapshot.stagedBinBytes,
+            favoriteItems = snapshot.favoriteItems,
+            screenshotInbox = snapshot.screenshotInbox,
+            simulatorOptions = snapshot.simulatorOptions,
+            timeMachine = snapshot.timeMachine,
+            radarReport = snapshot.radarReport,
+            wrappedRecap = snapshot.wrappedRecap,
+            totalPhotosCount = snapshot.totalPhotosCount,
+            totalUnsortedCount = snapshot.totalUnsortedCount,
+            totalKeptCount = snapshot.totalKeptCount,
+            totalMaybeCount = snapshot.totalMaybeCount
+        )
+        return updated.copy(
+            storageAccounting = StorageAccountingRules.summarize(
+                ledger = updated.removalLedger,
+                potentialSavingsBytes = snapshot.cleanupPlan.potentialBytes,
+                selectedBytes = snapshot.cleanupPlan.selectedBytes,
+                stagedBytes = snapshot.stagedBinBytes,
+                observedFreeSpaceDeltaBytes = updated.storageAccounting.observedFreeSpaceDeltaBytes
+            )
+        )
+    }
 
     companion object {
         const val AUTOPILOT_ONE_GB: Long = 1L shl 30

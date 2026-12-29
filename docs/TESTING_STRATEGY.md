@@ -1,5 +1,16 @@
 # Sift — Testing Strategy
 
+## Release B.1 invariants (implemented)
+
+- Protected media/folders never reach destructive execution: `DeletionGuard` pre-request and post-confirmation tests plus ViewModel regression tests.
+- Required retained copies survive: global-keeper planner tests, `filterStillSafe` fact/deletion-set tests, guard retention/fresh-digest tests, missing-copy ViewModel test.
+- Failed verification is never reported as success: accounting rules and Phone Trash/incomplete-verification ViewModel tests.
+- Unknown privacy inspection stays unknown: coverage/null-risk tests for video, unsupported formats and failed EXIF.
+- Protected folders cannot leak into Wrapped/Radar/plans while browsing stays visible.
+- Interrupted operations recover safely: persisted retention/free-space round-trip and post-confirmation guard tests.
+- Existing data survives migrations: instrumentation v1→v8 and v7→v8 tests (compiled; runtime in `docs/DEVICE_TEST_PLAN.md`).
+- Synthetic fixtures only for destructive tests; no personal gallery testing.
+
 ## Current state
 
 - **JVM unit tests (9 suites, 61 tests, all passing):** pure logic only.

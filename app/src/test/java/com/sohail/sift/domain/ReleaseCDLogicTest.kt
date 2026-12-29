@@ -232,9 +232,15 @@ class ReleaseCDLogicTest {
         assertTrue(low.summary.contains("low-risk"))
 
         val video = PrivacyInspector.inspect(PrivacySignals(isVideo = true))
-        assertTrue(video.findings.any { it.title == "Video metadata not checked" })
+        assertNull(video.risk)
+        assertEquals(InspectionCoverage.UNAVAILABLE, video.coverage)
+        assertTrue(video.findings.isEmpty())
+        assertTrue(video.limitations.any { it.contains("Video metadata was not checked") })
+        assertFalse(video.summary.contains("safe"))
+        assertTrue(video.summary.contains("unknown"))
 
         val empty = PrivacyInspector.inspect(PrivacySignals())
+        assertEquals(InspectionCoverage.COMPLETE, empty.coverage)
         assertEquals(PrivacyRisk.LOW, empty.risk)
         assertTrue(empty.findings.isEmpty())
         assertTrue(empty.summary.contains("No privacy signals"))

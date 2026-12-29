@@ -178,8 +178,9 @@ fun PhotoDetailSheet(
                 Spacer(modifier = Modifier.height(12.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                 Spacer(modifier = Modifier.height(10.dp))
+                val riskPart = privacyReport.risk?.let { " · ${it.label} risk" } ?: " · Risk unknown"
                 Text(
-                    text = "Privacy check · ${privacyReport.risk.label} risk",
+                    text = "Privacy check · ${privacyReport.coverage.label}$riskPart",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -200,6 +201,14 @@ fun PhotoDetailSheet(
                         text = finding.detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                for (limitation in privacyReport.limitations) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Not checked or incomplete: $limitation",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
                     )
                 }
             }

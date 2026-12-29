@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import androidx.core.net.toUri
 import androidx.exifinterface.media.ExifInterface
@@ -38,10 +39,27 @@ class MediaStoreRepository(private val context: Context) : GalleryDataSource {
     @Volatile
     private var lastLoadError: String? = null
 
+    @Volatile
+    private var galleryLoadIncomplete: Boolean = false
+
+    @Volatile
+    private var trashLoadIncomplete: Boolean = false
+
     override fun consumeLastLoadError(): String? {
         val error = lastLoadError
         lastLoadError = null
         return error
+    }
+
+    override fun lastLoadWasIncomplete(): Boolean = galleryLoadIncomplete
+
+    override suspend fun loadPhoneTrashMediaOrNull(): List<MediaItem>? {
+        val items = loadPhoneTrashMedia()
+        return if (trashLoadIncomplete) null else items
+    }
+
+    override suspend fun readAvailableBytes(): Long? = withContext(Dispatchers.IO) {
+        runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrNull()
     }
 
     override suspend fun deleteOwnedMedia(uriStrings: List<String>): Int = withContext(Dispatchers.IO) {
@@ -62,6 +80,7 @@ class MediaStoreRepository(private val context: Context) : GalleryDataSource {
 
     override suspend fun loadGalleryMedia(): List<MediaItem> = withContext(Dispatchers.IO) {
         lastLoadError = null
+        galleryLoadIncomplete = false
         val images = queryCollection(
             baseUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             isVideo = false,
@@ -77,6 +96,7 @@ class MediaStoreRepository(private val context: Context) : GalleryDataSource {
 
     override suspend fun loadPhoneTrashMedia(): List<MediaItem> = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext emptyList()
+        trashLoadIncomplete = false
         val images = queryCollection(
             baseUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             isVideo = false,
@@ -354,8 +374,12 @@ class MediaStoreRepository(private val context: Context) : GalleryDataSource {
                     "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
                 )
             }
+            if (cursor == null) {
+                if (trashedOnly) trashLoadIncomplete = true else galleryLoadIncomplete = true
+                return@runCatching
+            }
 
-            cursor?.use { c ->
+            cursor.use { c ->
                 val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val nameCol = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val mimeCol = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
@@ -426,6 +450,7 @@ class MediaStoreRepository(private val context: Context) : GalleryDataSource {
             }
         }.onFailure { error ->
             if (error is kotlinx.coroutines.CancellationException) throw error
+            if (trashedOnly) trashLoadIncomplete = true else galleryLoadIncomplete = true
             lastLoadError = "Couldn't read part of your gallery. Check storage access and try again."
         }
 

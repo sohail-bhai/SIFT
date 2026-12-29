@@ -15,6 +15,7 @@ import com.sohail.sift.data.model.TriageDecision
 import com.sohail.sift.domain.Formatters
 import com.sohail.sift.domain.PreferenceModel
 import com.sohail.sift.domain.PreferenceProfile
+import com.sohail.sift.domain.ProtectionEngine
 import java.time.Instant
 import java.time.ZoneId
 import java.util.PriorityQueue
@@ -29,6 +30,18 @@ object MissionClassifier {
     const val QUICK_SPRINT_LIMIT = 25
     const val ROULETTE_AGE_MS = 180L * 86_400_000L
     private const val PREVIEW_LIMIT = 3
+
+    /** Missions that recommend cleanup. Browsing queues keep protected media visible. */
+    private val CLEANUP_MISSION_TYPES = setOf(
+        MissionType.QUICK_SPRINT,
+        MissionType.OTP_CODES,
+        MissionType.SENT_AND_FORWARDS,
+        MissionType.SCREENSHOTS,
+        MissionType.CHAT_AND_DOWNLOADS,
+        MissionType.SIMILAR_SHOTS,
+        MissionType.BLURRY_OR_DARK,
+        MissionType.HEAVY_FILES
+    )
 
     private val chatOrDownloadKeywords = arrayOf(
         "whatsapp",
@@ -190,7 +203,9 @@ object MissionClassifier {
         similarClusters: List<SimilarCluster>,
         nowMs: Long,
         zoneId: ZoneId = ZoneId.systemDefault(),
-        preferenceProfile: PreferenceProfile? = null
+        preferenceProfile: PreferenceProfile? = null,
+        protectedIds: Set<Long> = emptySet(),
+        protectedFolders: Set<String> = emptySet()
     ): List<CleanupMission> {
         val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
         val todayMonth = today.monthValue
@@ -260,6 +275,7 @@ object MissionClassifier {
             val screenshot = isScreenshot(item)
             val chat = isChatOrDownload(item)
             val heavy = isHeavyFile(item)
+            val cleanupAllowed = !ProtectionEngine.isHardProtected(item, protectedIds, protectedFolders)
             val blurry = if (!item.isVideo && insight != null && insight.isAnalyzed) {
                 ImageQualityAnalyzer.isLikelyBlurryOrBlank(
                     metrics = QualityMetrics(insight.sharpnessScore, insight.meanBrightness),
@@ -269,34 +285,34 @@ object MissionClassifier {
                 false
             }
 
-            if (screenshot) {
+            if (screenshot && cleanupAllowed) {
                 screenshotCount++
                 screenshotBytes += item.sizeBytes
                 if (screenshotPreviews.size < PREVIEW_LIMIT) screenshotPreviews.add(item.uriString)
             }
-            if (chat) {
+            if (chat && cleanupAllowed) {
                 chatCount++
                 chatBytes += item.sizeBytes
                 if (chatPreviews.size < PREVIEW_LIMIT) chatPreviews.add(item.uriString)
             }
-            if (blurry) {
+            if (blurry && cleanupAllowed) {
                 blurryCount++
                 blurryBytes += item.sizeBytes
                 if (blurryPreviews.size < PREVIEW_LIMIT) blurryPreviews.add(item.uriString)
             }
             val receipt = isDisposableOtp(item, insight)
-            if (receipt) {
+            if (receipt && cleanupAllowed) {
                 receiptsCount++
                 receiptsBytes += item.sizeBytes
                 if (receiptsPreviews.size < PREVIEW_LIMIT) receiptsPreviews.add(item.uriString)
             }
             val sentOrFwd = isSentOrForward(item, forwardDupIds)
-            if (sentOrFwd) {
+            if (sentOrFwd && cleanupAllowed) {
                 sentCount++
                 sentBytes += item.sizeBytes
                 if (sentPreviews.size < PREVIEW_LIMIT) sentPreviews.add(item.uriString)
             }
-            if (heavy) {
+            if (heavy && cleanupAllowed) {
                 heavyCount++
                 heavyBytes += item.sizeBytes
                 if (heavyPreviews.size < PREVIEW_LIMIT) heavyPreviews.add(item.uriString)
@@ -312,8 +328,10 @@ object MissionClassifier {
                 if (roulettePreviews.size < PREVIEW_LIMIT) roulettePreviews.add(item.uriString)
             }
 
-            val prefBonus = PreferenceModel.sprintBonus(item, insight, preferenceProfile)
-            offerSprintCandidate(sprintQueue, ScoredItem(item, sprintScore(blurry, receipt, screenshot, sentOrFwd, chat, heavy) + prefBonus))
+            if (cleanupAllowed) {
+                val prefBonus = PreferenceModel.sprintBonus(item, insight, preferenceProfile)
+                offerSprintCandidate(sprintQueue, ScoredItem(item, sprintScore(blurry, receipt, screenshot, sentOrFwd, chat, heavy) + prefBonus))
+            }
         }
 
         val quickSprintItems = drainSprintQueue(sprintQueue)
@@ -321,13 +339,13 @@ object MissionClassifier {
         val similarPreviews = ArrayList<String>(PREVIEW_LIMIT)
         var activeSimilarBytes = 0L
         for (cluster in similarClusters) {
-            var clusterUnsortedCount = 0
-            for (cItem in cluster.items) {
-                if (cItem.id in unsortedIds) clusterUnsortedCount++
+            val clusterCleanupItems = cluster.items.filter {
+                it.id in unsortedIds &&
+                    !ProtectionEngine.isHardProtected(it, protectedIds, protectedFolders)
             }
-            if (clusterUnsortedCount >= 2) {
-                for (cItem in cluster.items) {
-                    if (cItem.id in unsortedIds && activeSimilarIds.add(cItem.id)) {
+            if (clusterCleanupItems.size >= 2) {
+                for (cItem in clusterCleanupItems) {
+                    if (activeSimilarIds.add(cItem.id)) {
                         activeSimilarBytes += cItem.sizeBytes
                         if (similarPreviews.size < PREVIEW_LIMIT) similarPreviews.add(cItem.uriString)
                     }
@@ -455,31 +473,41 @@ object MissionClassifier {
         similarClusters: List<SimilarCluster>,
         nowMs: Long,
         zoneId: ZoneId = ZoneId.systemDefault(),
-        preferenceProfile: PreferenceProfile? = null
+        preferenceProfile: PreferenceProfile? = null,
+        protectedIds: Set<Long> = emptySet(),
+        protectedFolders: Set<String> = emptySet()
     ): List<MediaItem> {
         if (mission.type == MissionType.MAYBE_LATER) {
             return items.filter { decisions[it.id] == TriageDecision.MAYBE }
         }
 
         val unsorted = items.filter { decisions[it.id] == null }
+        // Cleanup recommendations skip hard-protected media. Browsing missions
+        // (months, folders, all unsorted, on this day) keep protected media visible.
+        val cleanupMission = mission.type in CLEANUP_MISSION_TYPES
+        val eligibleUnsorted = if (cleanupMission) {
+            unsorted.filter { !ProtectionEngine.isHardProtected(it, protectedIds, protectedFolders) }
+        } else {
+            unsorted
+        }
         return when (mission.type) {
-            MissionType.QUICK_SPRINT -> selectQuickSprint(unsorted, insights, similarClusters, preferenceProfile)
-            MissionType.OTP_CODES -> unsorted.filter { isDisposableOtp(it, insights[it.id]) }
+            MissionType.QUICK_SPRINT -> selectQuickSprint(eligibleUnsorted, insights, similarClusters, preferenceProfile)
+            MissionType.OTP_CODES -> eligibleUnsorted.filter { isDisposableOtp(it, insights[it.id]) }
             MissionType.SENT_AND_FORWARDS -> {
                 val forwardDupIds = PerceptualHash.collectForwardDuplicateIds(similarClusters)
-                unsorted.filter { isSentOrForward(it, forwardDupIds) }
+                eligibleUnsorted.filter { isSentOrForward(it, forwardDupIds) }
             }
-            MissionType.SCREENSHOTS -> unsorted.filter(::isScreenshot)
-            MissionType.CHAT_AND_DOWNLOADS -> unsorted.filter(::isChatOrDownload)
+            MissionType.SCREENSHOTS -> eligibleUnsorted.filter(::isScreenshot)
+            MissionType.CHAT_AND_DOWNLOADS -> eligibleUnsorted.filter(::isChatOrDownload)
             MissionType.SIMILAR_SHOTS -> {
-                val unsortedIds = unsorted.asSequence().map { it.id }.toHashSet()
+                val unsortedIds = eligibleUnsorted.asSequence().map { it.id }.toHashSet()
                 similarClusters
                     .filter { cluster -> cluster.items.count { it.id in unsortedIds } >= 2 }
                     .flatMap { cluster -> cluster.items.filter { it.id in unsortedIds } }
                     .distinctBy { it.id }
             }
-            MissionType.BLURRY_OR_DARK -> unsorted.filter { isBlurryOrDark(it, insights[it.id]) }
-            MissionType.HEAVY_FILES -> unsorted.filter(::isHeavyFile).sortedByDescending { it.sizeBytes }
+            MissionType.BLURRY_OR_DARK -> eligibleUnsorted.filter { isBlurryOrDark(it, insights[it.id]) }
+            MissionType.HEAVY_FILES -> eligibleUnsorted.filter(::isHeavyFile).sortedByDescending { it.sizeBytes }
             MissionType.ON_THIS_DAY -> {
                 val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
                 unsorted.filter {

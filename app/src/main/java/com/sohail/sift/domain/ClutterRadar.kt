@@ -48,7 +48,9 @@ object ClutterRadar {
         decisions: Map<Long, TriageDecision>,
         isEnabled: Boolean,
         baselineAtMs: Long,
-        nowMs: Long
+        nowMs: Long,
+        protectedIds: Set<Long> = emptySet(),
+        protectedFolders: Set<String> = emptySet()
     ): RadarReport {
         if (!isEnabled) return RadarReport(isEnabled = false)
         if (baselineAtMs <= 0L) {
@@ -70,6 +72,7 @@ object ClutterRadar {
         var heavyVideoBytes = 0L
 
         for (item in items) {
+            if (ProtectionEngine.isHardProtected(item, protectedIds, protectedFolders)) continue
             if (decisions[item.id] != null) continue
             val stamp = item.dateTakenMs.takeIf { it > 0L } ?: (item.dateModifiedSec * 1000L)
             if (stamp <= baselineAtMs || stamp > nowMs) continue

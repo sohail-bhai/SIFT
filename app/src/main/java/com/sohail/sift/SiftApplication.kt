@@ -14,6 +14,7 @@ import com.sohail.sift.data.media.GalleryDataSource
 import com.sohail.sift.data.media.MediaAnalyzer
 import com.sohail.sift.data.media.MediaStoreRepository
 import com.sohail.sift.data.media.MediaTrashManager
+import com.sohail.sift.data.media.PrivacyShareHelper
 import com.sohail.sift.data.media.TrashCoordinator
 import com.sohail.sift.widget.GlanceWidgetSync
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +47,9 @@ class SiftApplication : Application() {
             container.settingsRepository.settingsFlow.collect { settings ->
                 PrivacyShieldStore.setSecureEnabled(app, settings.blockScreenshots || settings.appLockEnabled)
             }
+        }
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            PrivacyShareHelper.clearShareCache(app)
         }
     }
 }

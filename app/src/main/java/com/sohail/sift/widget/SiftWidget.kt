@@ -90,8 +90,10 @@ class SiftWidget : GlanceAppWidget() {
                         "Unlock in app to view gallery details"
                     } else {
                         buildString {
-                            if (snapshot.reclaimedBytes > 0L) {
-                                append("${Formatters.formatBytes(snapshot.reclaimedBytes)} freed")
+                            if (snapshot.confirmedRemovedBytes > 0L) {
+                                append("${Formatters.formatBytes(snapshot.confirmedRemovedBytes)} removed")
+                            } else if (snapshot.trashedBytes > 0L) {
+                                append("${Formatters.formatBytes(snapshot.trashedBytes)} in Phone Trash")
                             } else if (snapshot.videoBytes > 0L) {
                                 append("${Formatters.formatBytes(snapshot.videoBytes)} videos")
                             } else {

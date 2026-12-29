@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — Release B.1 Safety Recovery (2026-12-27)
+
+### Fixed (safety, no feature expansion)
+- **Final deletion protection:** new pure fail-closed `DeletionGuard` validates fresh gallery identity, decisions, current protected IDs/folders, access, concurrent operations and retained copies immediately before every system trash/permanent-delete request and again before recording a confirmed batch (including restored pending batches after process death).
+- **Global duplicate retention:** all exact/similar keepers are reserved globally; keepers and held-back groups never enter any cleanup category, saved plans or simulator options; `filterStillSafe` verifies keeper existence, identity, decision, size/modified facts, deletion-set exclusion and digests; verified copies get fresh SHA-256 checks before execution.
+- **Honest storage accounting:** `StorageAccountingRules` separates potential, selected, staged, trashed, confirmed removed, unknown, still-present and observed filesystem delta. SQLite v8 `removal_ledger` backfills old `COMMITTED_TRASH` rows as `TRASHED`; Phone Trash is never shown as freed space; failed verification records nothing and never reports success. Vault, widgets, Wrapped and banners updated.
+- **Privacy confidence:** `InspectionCoverage` (COMPLETE/PARTIAL/UNAVAILABLE/FAILED/PENDING) plus nullable risk; uninspected video/unsupported formats/failed EXIF stay unknown with explicit limitations, never Low Risk or “safe”. Share sheet shows coverage and protected-item warning; clean-share cache is cleared on start.
+- **Universal protection policy:** one `ProtectionPolicy` separates deletion protection from visibility privacy across Wrapped, Radar, Time Machine, Search, Smart Collections, widgets, home previews, cleanup, saved plans, backup/restore, sharing and final execution. Backup import merges protected IDs/folders additively.
+- **Audit fixes:** partial gallery loads skip pruning/snapshot writes; stale cached insights/digests/facts require identity match; app-lock session flags are no longer saveable; background recompute cannot self-cancel; widget legacy reclaimed values normalized to 0; restore duplicate fallback only when unique.
+- **CI:** workflow runs `chmod +x gradlew`; repository index fixes executable bit (mode 100755).
+
+### Tests
+- New `ReleaseB1SafetyTest` (13), 8 new ViewModel regression tests, updated privacy expectations; new `SafetyInstrumentedTest` (4: v1→v8 and v7→v8 migrations, pending-batch round-trip, share-cache cleanup). Total 18 suites, 140 JVM tests, 0 failures; debug/androidTest/unsigned release builds and lint pass. All 8 instrumentation tests pass on a dedicated Android 15 (API 35) emulator (`connectedDebugAndroidTest`, synthetic data only).
+- Docs: `docs/RELEASE_B1_SAFETY_RECOVERY.md`, `docs/REGRESSION_MATRIX.md`, `docs/DEVICE_TEST_PLAN.md`.
+
 ## Unreleased — Release C/D completion on JVM and evaluation fixtures (2026-12-27, fourth continuation)
 
 ### Added

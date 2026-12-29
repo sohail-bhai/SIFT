@@ -514,9 +514,15 @@ fun HomeHubScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                     }
-                    if (state.totalCommittedReclaimedBytes > 0L) {
+                    if (state.storageAccounting.confirmedRemovedBytes > 0L) {
                         Text(
-                            text = "${Formatters.formatBytes(state.totalCommittedReclaimedBytes)} freed",
+                            text = "${Formatters.formatBytes(state.storageAccounting.confirmedRemovedBytes)} removed",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else if (state.storageAccounting.trashedBytes > 0L) {
+                        Text(
+                            text = "${Formatters.formatBytes(state.storageAccounting.trashedBytes)} in Phone Trash",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )

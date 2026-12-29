@@ -89,7 +89,7 @@ fun VaultAndStatsScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Space reclaimed & starred shots",
+                        text = "Storage accounting & starred shots",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -134,17 +134,75 @@ fun VaultAndStatsScreen(
                         )
                         .padding(20.dp)
                 ) {
+                    val accounting = state.storageAccounting
                     Text(
-                        text = "Total reclaimed",
+                        text = "Storage accounting",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(4.dp))
+                    val headlineBytes = when {
+                        accounting.confirmedRemovedBytes > 0L -> accounting.confirmedRemovedBytes
+                        accounting.trashedBytes > 0L -> accounting.trashedBytes
+                        else -> 0L
+                    }
                     Text(
-                        text = Formatters.formatBytes(state.totalCommittedReclaimedBytes),
+                        text = Formatters.formatBytes(headlineBytes),
                         style = MaterialTheme.typography.displayLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    Text(
+                        text = when {
+                            accounting.confirmedRemovedBytes > 0L -> "confirmed removed after permanent delete"
+                            accounting.trashedBytes > 0L -> "in Phone Trash (recoverable, not freed yet)"
+                            else -> "no media removed yet"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val accountingRows = buildList {
+                        add("Potential plan savings (estimate)" to Formatters.formatBytes(accounting.potentialSavingsBytes))
+                        add("Selected for target" to Formatters.formatBytes(accounting.selectedBytes))
+                        add("Staged in Bin" to Formatters.formatBytes(accounting.stagedBytes))
+                        if (accounting.trashedBytes > 0L) {
+                            add("Moved to Phone Trash (30-day, not freed)" to Formatters.formatBytes(accounting.trashedBytes))
+                        }
+                        if (accounting.confirmedRemovedBytes > 0L) {
+                            add("Confirmed removed" to Formatters.formatBytes(accounting.confirmedRemovedBytes))
+                        }
+                        if (accounting.unknownVerificationBytes > 0L) {
+                            add("Verification unknown (not counted)" to Formatters.formatBytes(accounting.unknownVerificationBytes))
+                        }
+                        if (accounting.stillPresentBytes > 0L) {
+                            add("Still in gallery (not removed)" to Formatters.formatBytes(accounting.stillPresentBytes))
+                        }
+                        accounting.observedFreeSpaceDeltaBytes?.let { delta ->
+                            val sign = if (delta >= 0L) "+" else "-"
+                            add(
+                                "Device free space change (observed)" to
+                                    "$sign${Formatters.formatBytes(kotlin.math.abs(delta))}"
+                            )
+                        }
+                    }
+                    for ((label, value) in accountingRows) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = value,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(16.dp))
 

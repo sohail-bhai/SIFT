@@ -44,7 +44,8 @@ object GalleryWrapped {
         weeklyStats: WeeklyActivityStats,
         protectedIds: Set<Long>,
         year: Int,
-        zoneId: ZoneId
+        zoneId: ZoneId,
+        protectedFolders: Set<String> = emptySet()
     ): GalleryWrappedRecap {
         var totalItems = 0
         var reviewedCount = 0
@@ -56,7 +57,7 @@ object GalleryWrapped {
         val monthCounts = HashMap<String, Int>()
 
         for (item in items) {
-            if (item.id in protectedIds) continue
+            if (!ProtectionPolicy.canAppearInRecap(item, protectedIds, protectedFolders)) continue
             val decision = decisions[item.id]
             if (decision == TriageDecision.COMMITTED_TRASH) continue
             val stamp = item.dateTakenMs.takeIf { it > 0L } ?: (item.dateModifiedSec * 1000L)

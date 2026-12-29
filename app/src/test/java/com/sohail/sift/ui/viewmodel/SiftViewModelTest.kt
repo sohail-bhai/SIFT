@@ -20,11 +20,15 @@ import com.sohail.sift.data.model.ThemePreference
 import com.sohail.sift.data.model.ThemeSkin
 import com.sohail.sift.data.model.TriageDecision
 import com.sohail.sift.data.model.UserSettings
+import com.sohail.sift.domain.BackupCodec
 import com.sohail.sift.domain.CleanupCategory
 import com.sohail.sift.domain.DecisionLogEntry
 import com.sohail.sift.domain.ExactDigest
 import com.sohail.sift.domain.GallerySnapshotRecord
+import com.sohail.sift.domain.InspectionCoverage
 import com.sohail.sift.domain.PrivacyRisk
+import com.sohail.sift.domain.RemovalLedgerEntry
+import com.sohail.sift.domain.RemovalOutcome
 import com.sohail.sift.domain.SavedCleanupPlan
 import com.sohail.sift.domain.ScreenshotFacts
 import com.sohail.sift.domain.ScreenshotInboxSection
@@ -75,7 +79,7 @@ class SiftViewModelTest {
         val fakeGallery = FakeGalleryDataSource(sampleItems)
         val fakeStore = FakeTriageStore()
         val fakeSettings = FakeSettingsRepository()
-        val fakeTrash = FakeTrashCoordinator()
+        val fakeTrash = FakeTrashCoordinator(fakeGallery)
         val fakeAnalyzer = FakeMediaAnalyzer(
             mapOf(
                 3L to MediaInsight(3L, 100L, dHash = 11L, sharpnessScore = 8.0, meanBrightness = 100.0, isAnalyzed = true)
@@ -117,10 +121,10 @@ class SiftViewModelTest {
         assertEquals(0, viewModel.uiState.value.stagedBinItems.size)
         assertNull(fakeStore.decisions[1L])
 
-        // Re-swipe to bin and commit to phone trash
+        // Re-swipe to bin and commit to phone trash. The fake coordinator removes the item
+        // during the Android request, before Sift runs its post-confirmation check.
         viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
         advanceUntilIdle()
-        fakeGallery.items.removeAll { it.id == 1L }
         viewModel.commitStagedItemsToPhoneTrash()
         advanceUntilIdle()
 
@@ -725,6 +729,320 @@ class SiftViewModelTest {
         assertEquals(item.id, viewModel.uiState.value.pendingShareItem?.id)
     }
 
+    @Test
+    fun `protected media and protected folders are rejected at final execution`() = runTest {
+        val item = media(2001L, "secret.jpg", "Camera", 1_000_000L)
+        val gallery = FakeGalleryDataSource(mutableListOf(item))
+        val store = FakeTriageStore()
+        val trash = FakeTrashCoordinator(gallery)
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = trash,
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { 50_000L },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.openMission(viewModel.uiState.value.missions.first { it.type == MissionType.ALL_UNSORTED })
+        advanceUntilIdle()
+        viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
+        advanceUntilIdle()
+
+        viewModel.setMediaProtected(item.id, true)
+        advanceUntilIdle()
+        viewModel.commitStagedItemsToPhoneTrash()
+        advanceUntilIdle()
+        assertEquals(0, trash.moveCalls)
+        assertEquals(TriageDecision.STAGED_BIN, store.decisions[item.id])
+        assertTrue(gallery.items.any { it.id == item.id })
+        assertTrue(viewModel.uiState.value.bannerMessage.orEmpty().contains("protected"))
+
+        viewModel.setMediaProtected(item.id, false)
+        viewModel.toggleProtectedFolder("Camera")
+        advanceUntilIdle()
+        viewModel.commitStagedItemsToPhoneTrash(permanent = true)
+        advanceUntilIdle()
+        assertEquals(0, trash.moveCalls)
+        assertEquals(0, trash.deleteCalls)
+        assertEquals(TriageDecision.STAGED_BIN, store.decisions[item.id])
+        assertTrue(gallery.items.any { it.id == item.id })
+        assertTrue(viewModel.uiState.value.bannerMessage.orEmpty().contains("protected"))
+    }
+
+    @Test
+    fun `stale decision or changed file identity rejects the staged batch`() = runTest {
+        val item = media(2011L, "staged.jpg", "Camera", 1_000_000L)
+        val gallery = FakeGalleryDataSource(mutableListOf(item))
+        val store = FakeTriageStore()
+        val trash = FakeTrashCoordinator(gallery)
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = trash,
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { 50_000L },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.openMission(viewModel.uiState.value.missions.first { it.type == MissionType.ALL_UNSORTED })
+        advanceUntilIdle()
+        viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
+        advanceUntilIdle()
+
+        // Change the file facts while the media id stays the same.
+        gallery.items[0] = item.copy(sizeBytes = item.sizeBytes + 1L, dateModifiedSec = 777L)
+        viewModel.commitStagedItemsToPhoneTrash()
+        advanceUntilIdle()
+        assertEquals(0, trash.moveCalls)
+        assertEquals(TriageDecision.STAGED_BIN, store.decisions[item.id])
+        assertTrue(viewModel.uiState.value.bannerMessage.orEmpty().contains("changed"))
+
+        // Restore the snapshot identity, but change the Bin decision on disk.
+        gallery.items[0] = item
+        store.upsertDecision(item.id, TriageDecision.KEPT, item.sizeBytes, 123L)
+        viewModel.commitStagedItemsToPhoneTrash()
+        advanceUntilIdle()
+        assertEquals(0, trash.moveCalls)
+        assertEquals(TriageDecision.KEPT, store.decisions[item.id])
+        assertTrue(gallery.items.any { it.id == item.id })
+    }
+
+    @Test
+    fun `missing retained copy blocks commit of a verified duplicate`() = runTest {
+        val now = 1_800_000_000_000L
+        val original = media(2101L, "dup_original.jpg", "Camera", 2_000_000L, now - 30 * 86_400_000L)
+        val copy = media(2102L, "dup_copy.jpg", "Download", 2_000_000L, now - 10 * 86_400_000L)
+        val sha = "c".repeat(64)
+        val digests = mapOf(
+            original.id to ExactDigest(original.id, original.sizeBytes, original.dateModifiedSec, sha),
+            copy.id to ExactDigest(copy.id, copy.sizeBytes, copy.dateModifiedSec, sha)
+        )
+        val gallery = FakeGalleryDataSource(mutableListOf(original, copy))
+        gallery.exactShaById[original.id] = sha
+        gallery.exactShaById[copy.id] = sha
+        val store = FakeTriageStore()
+        val trash = FakeTrashCoordinator(gallery)
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = trash,
+            mediaAnalyzer = FakeMediaAnalyzer(
+                mapOf(
+                    original.id to MediaInsight(original.id, 100L, 1L, 100.0, 120.0, true, ScreenshotCategory.NONE),
+                    copy.id to MediaInsight(copy.id, 100L, 2L, 100.0, 120.0, true, ScreenshotCategory.NONE)
+                ),
+                digests = digests
+            ),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.cleanupPlan.selectedItems.any { it.item.id == copy.id })
+        viewModel.startAutopilotReview()
+        advanceUntilIdle()
+        viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.stagedBinItems.size)
+
+        // The retained original disappears after the plan was made.
+        gallery.items.removeAll { it.id == original.id }
+        viewModel.commitStagedItemsToPhoneTrash()
+        advanceUntilIdle()
+        assertEquals(0, trash.moveCalls)
+        assertEquals(TriageDecision.STAGED_BIN, store.decisions[copy.id])
+        assertTrue(viewModel.uiState.value.bannerMessage.orEmpty().contains("retained copy"))
+    }
+
+    @Test
+    fun `phone trash is recorded as trashed and never shown as freed space`() = runTest {
+        val item = media(2201L, "trash.jpg", "Camera", 1_500_000L)
+        val gallery = FakeGalleryDataSource(mutableListOf(item))
+        val store = FakeTriageStore()
+        val trash = FakeTrashCoordinator(gallery)
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = trash,
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { 50_000L },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.openMission(viewModel.uiState.value.missions.first { it.type == MissionType.ALL_UNSORTED })
+        advanceUntilIdle()
+        viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
+        advanceUntilIdle()
+        viewModel.commitStagedItemsToPhoneTrash()
+        advanceUntilIdle()
+
+        val entry = store.removalLedger[item.id]
+        assertEquals(RemovalOutcome.TRASHED, entry?.outcome)
+        val accounting = viewModel.uiState.value.storageAccounting
+        assertEquals(1_500_000L, accounting.trashedBytes)
+        assertEquals(0L, accounting.confirmedRemovedBytes)
+        val banner = viewModel.uiState.value.bannerMessage.orEmpty()
+        assertTrue(banner.contains("not freed yet"))
+        assertFalse(banner.contains("Space freed"))
+    }
+
+    @Test
+    fun `incomplete deletion verification records nothing and keeps the staged decision`() = runTest {
+        val item = media(2211L, "unknown.jpg", "Camera", 900_000L)
+        val gallery = FakeGalleryDataSource(mutableListOf(item))
+        val store = FakeTriageStore()
+        val trash = FakeTrashCoordinator(gallery).apply {
+            duringRequest = { gallery.loadIncomplete = true }
+        }
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = trash,
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { 50_000L },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.openMission(viewModel.uiState.value.missions.first { it.type == MissionType.ALL_UNSORTED })
+        advanceUntilIdle()
+        viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
+        advanceUntilIdle()
+        viewModel.commitStagedItemsToPhoneTrash(permanent = true)
+        advanceUntilIdle()
+
+        assertTrue(trash.deleteCalls > 0)
+        assertEquals(TriageDecision.STAGED_BIN, store.decisions[item.id])
+        assertTrue(store.removalLedger.isEmpty())
+        assertEquals(0L, viewModel.uiState.value.storageAccounting.confirmedRemovedBytes)
+        assertTrue(viewModel.uiState.value.bannerMessage.orEmpty().contains("Could not verify"))
+        assertFalse(viewModel.uiState.value.bannerMessage.orEmpty().contains("confirmed"))
+    }
+
+    @Test
+    fun `partial gallery load skips cache pruning and snapshot writes`() = runTest {
+        val item = media(2301L, "visible.jpg", "Camera", 1_000_000L)
+        val gallery = FakeGalleryDataSource(mutableListOf(item))
+        val store = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(gallery),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { 50_000L },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        val snapshotsBefore = store.snapshotUpsertCount
+        store.pruneCalls = 0
+        store.digests[9999L] = ExactDigest(9999L, 1L, 1L, "stale")
+        gallery.loadIncomplete = true
+        viewModel.refreshLibrary()
+        advanceUntilIdle()
+
+        assertEquals(0, store.pruneCalls)
+        assertEquals(snapshotsBefore, store.snapshotUpsertCount)
+        assertTrue(store.digests.containsKey(9999L))
+        assertEquals(1, viewModel.uiState.value.allMedia.size)
+    }
+
+    @Test
+    fun `backup import merges protected folders and ids additively`() = runTest {
+        val item = media(2401L, "keep.jpg", "Camera", 1_000_000L)
+        val store = FakeTriageStore()
+        val viewModel = SiftViewModel(
+            galleryDataSource = FakeGalleryDataSource(mutableListOf(item)),
+            triageStore = store,
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { 50_000L },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+        viewModel.setMediaProtected(item.id, true)
+        viewModel.toggleProtectedFolder("Camera")
+        advanceUntilIdle()
+
+        val backupJson = BackupCodec.encode(
+            decisions = mapOf(item.id to TriageDecision.KEPT),
+            settings = UserSettings(protectedFolders = setOf("Receipts"))
+        )
+        viewModel.importBackup(backupJson)
+        advanceUntilIdle()
+
+        val folders = viewModel.uiState.value.settings.protectedFolders
+        assertTrue("Camera" in folders)
+        assertTrue("Receipts" in folders)
+        assertTrue(item.id in viewModel.uiState.value.protectedIds)
+        assertTrue(item.id in store.protectedIds)
+    }
+
+    @Test
+    fun `privacy report keeps video unknown and failed exif unchecked`() = runTest {
+        val now = 50_000L
+        val video = media(2501L, "clip.mp4", "Camera", 2_000_000L, now).copy(
+            isVideo = true,
+            mimeType = "video/mp4",
+            durationMs = 2_000L
+        )
+        val uncheckedPhoto = media(2502L, "no_exif.jpg", "Camera", 1_000_000L, now)
+        val gallery = FakeGalleryDataSource(mutableListOf(video, uncheckedPhoto))
+        val viewModel = SiftViewModel(
+            galleryDataSource = gallery,
+            triageStore = FakeTriageStore(),
+            settingsRepository = FakeSettingsRepository(),
+            trashCoordinator = FakeTrashCoordinator(gallery),
+            mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
+            nowProvider = { now },
+            zoneId = ZoneId.of("UTC"),
+            computeDispatcher = testDispatcher
+        )
+        viewModel.onAccessLevelUpdated(MediaAccessLevel.FULL)
+        advanceUntilIdle()
+
+        viewModel.openDetailsFor(video)
+        advanceUntilIdle()
+        val videoReport = viewModel.uiState.value.selectedDetailPrivacy
+        assertNull(videoReport?.risk)
+        assertEquals(InspectionCoverage.UNAVAILABLE, videoReport?.coverage)
+        assertTrue(videoReport!!.limitations.any { it.contains("Video metadata was not checked") })
+        viewModel.closeDetails()
+
+        viewModel.openDetailsFor(uncheckedPhoto)
+        advanceUntilIdle()
+        val photoReport = viewModel.uiState.value.selectedDetailPrivacy
+        assertNull(photoReport?.risk)
+        assertEquals(InspectionCoverage.FAILED, photoReport?.coverage)
+        assertTrue(photoReport!!.limitations.any { it.contains("EXIF metadata could not be read") })
+        viewModel.closeDetails()
+
+        viewModel.setMediaProtected(uncheckedPhoto.id, true)
+        advanceUntilIdle()
+        viewModel.openShareOptions(uncheckedPhoto)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.pendingSharePrivacy?.isProtected == true)
+    }
+
     private class ConfirmRequiredTrashCoordinator : TrashCoordinator {
         override suspend fun requestMoveToTrash(uriStrings: List<String>): TrashCommitResult =
             TrashCommitResult.Error("Requires confirmation")
@@ -753,8 +1071,8 @@ class SiftViewModelTest {
             mediaAnalyzer = FakeMediaAnalyzer(
                 mapOf(
                     otp.id to MediaInsight(otp.id, 100L, 1L, 100.0, 120.0, true, ScreenshotCategory.OTP_CODE),
-                    receipt.id to MediaInsight(receipt.id, 100L, 2L, 100.0, 120.0, true, ScreenshotCategory.PAYMENT_RECEIPT),
-                    blurry.id to MediaInsight(blurry.id, 100L, 3L, 5.0, 100.0, true, ScreenshotCategory.NONE)
+                    receipt.id to MediaInsight(receipt.id, 100L, 0x00FF00FF00FF00FFL, 100.0, 120.0, true, ScreenshotCategory.PAYMENT_RECEIPT),
+                    blurry.id to MediaInsight(blurry.id, 100L, 0x0F0F0F0F0F0F0F0FL, 5.0, 100.0, true, ScreenshotCategory.NONE)
                 )
             ),
             nowProvider = { now },
@@ -808,11 +1126,12 @@ class SiftViewModelTest {
             media(1002L, "b.jpg", "Camera", 2_000_000L)
         )
         val store = FakeTriageStore()
+        val gallery = FakeGalleryDataSource(items)
         val viewModel = SiftViewModel(
-            galleryDataSource = FakeGalleryDataSource(items),
+            galleryDataSource = gallery,
             triageStore = store,
             settingsRepository = FakeSettingsRepository(),
-            trashCoordinator = FakeTrashCoordinator(),
+            trashCoordinator = FakeTrashCoordinator(gallery),
             mediaAnalyzer = FakeMediaAnalyzer(emptyMap()),
             nowProvider = { now },
             zoneId = ZoneId.of("UTC"),
@@ -857,7 +1176,6 @@ class SiftViewModelTest {
         advanceUntilIdle()
         viewModel.swipeCurrent(TriageDecision.STAGED_BIN)
         advanceUntilIdle()
-        items.removeAll { it.id == 1001L }
         viewModel.commitStagedItemsToPhoneTrash()
         advanceUntilIdle()
         assertEquals(TriageDecision.COMMITTED_TRASH, store.decisions[1001L])
@@ -1084,7 +1402,7 @@ class SiftViewModelTest {
             mediaAnalyzer = FakeMediaAnalyzer(
                 mapOf(
                     otp.id to MediaInsight(otp.id, 100L, 1L, 100.0, 120.0, true, ScreenshotCategory.OTP_CODE),
-                    blurry.id to MediaInsight(blurry.id, 100L, 2L, 5.0, 100.0, true, ScreenshotCategory.NONE)
+                    blurry.id to MediaInsight(blurry.id, 100L, 0x0F0F0F0F0F0F0F0FL, 5.0, 100.0, true, ScreenshotCategory.NONE)
                 )
             ),
             nowProvider = { now },
@@ -1499,9 +1817,15 @@ class SiftViewModelTest {
         val cameraByMediaId = mutableMapOf<Long, String>()
         val exifById = mutableMapOf<Long, MediaExifDetails>()
         var exifReadCount = 0
+        var loadIncomplete = false
+        var availableBytes: Long? = null
+        var phoneTrashItems: List<MediaItem> = emptyList()
+        override fun lastLoadWasIncomplete(): Boolean = loadIncomplete
+        override suspend fun readAvailableBytes(): Long? = availableBytes
         override suspend fun readExactDigest(item: MediaItem): String? = exactShaById[item.id]
         override suspend fun loadGalleryMedia(): List<MediaItem> = items.toList()
-        override suspend fun loadPhoneTrashMedia(): List<MediaItem> = emptyList()
+        override suspend fun loadPhoneTrashMedia(): List<MediaItem> = phoneTrashItems
+        override suspend fun loadPhoneTrashMediaOrNull(): List<MediaItem>? = phoneTrashItems
         override suspend fun readExifDetails(item: MediaItem): MediaExifDetails? {
             exifReadCount++
             exifById[item.id]?.let { return it }
@@ -1561,6 +1885,9 @@ class SiftViewModelTest {
         private var nextCollectionId = 1L
         private val snapshots = mutableMapOf<String, GallerySnapshotRecord>()
         private val insights = mutableMapOf<Long, MediaInsight>()
+        val removalLedger = mutableMapOf<Long, RemovalLedgerEntry>()
+        var pruneCalls = 0
+        var snapshotUpsertCount = 0
 
         override suspend fun getAllDecisions(): Map<Long, TriageDecision> = decisions.toMap()
         override suspend fun getProtectedIds(): Set<Long> = protectedIds.toSet()
@@ -1677,19 +2004,29 @@ class SiftViewModelTest {
             snapshots.values.sortedBy { it.monthKey }
 
         override suspend fun upsertGallerySnapshot(record: GallerySnapshotRecord) {
+            snapshotUpsertCount++
             snapshots[record.monthKey] = record
         }
 
         override suspend fun pruneInsights(validIds: Set<Long>) {
+            pruneCalls++
             insights.keys.retainAll(validIds)
         }
 
         override suspend fun pruneDigests(validIds: Set<Long>) {
+            pruneCalls++
             digests.keys.retainAll(validIds)
         }
 
         override suspend fun pruneScreenshotFacts(validIds: Set<Long>) {
+            pruneCalls++
             facts.keys.retainAll(validIds)
+        }
+
+        override suspend fun getRemovalLedger(): List<RemovalLedgerEntry> = removalLedger.values.toList()
+
+        override suspend fun upsertRemovalLedger(entries: List<RemovalLedgerEntry>) {
+            entries.forEach { removalLedger[it.mediaId] = it }
         }
     }
 
@@ -1749,15 +2086,32 @@ class SiftViewModelTest {
         }
     }
 
-    private class FakeTrashCoordinator : TrashCoordinator {
-        override suspend fun requestMoveToTrash(uriStrings: List<String>): TrashCommitResult =
-            TrashCommitResult.CompletedImmediately(uriStrings.size)
+    private class FakeTrashCoordinator(
+        private val gallery: FakeGalleryDataSource? = null
+    ) : TrashCoordinator {
+        var moveCalls = 0
+        var deleteCalls = 0
+        var duringRequest: (() -> Unit)? = null
+
+        private fun simulateSystemRemoval(uriStrings: List<String>) {
+            gallery?.items?.removeAll { it.uriString in uriStrings }
+            duringRequest?.invoke()
+        }
+
+        override suspend fun requestMoveToTrash(uriStrings: List<String>): TrashCommitResult {
+            moveCalls++
+            simulateSystemRemoval(uriStrings)
+            return TrashCommitResult.CompletedImmediately(uriStrings.size)
+        }
 
         override suspend fun requestRestoreFromPhoneTrash(uriStrings: List<String>): TrashCommitResult =
             TrashCommitResult.CompletedImmediately(uriStrings.size)
 
-        override suspend fun requestPermanentDelete(uriStrings: List<String>): TrashCommitResult =
-            TrashCommitResult.CompletedImmediately(uriStrings.size)
+        override suspend fun requestPermanentDelete(uriStrings: List<String>): TrashCommitResult {
+            deleteCalls++
+            simulateSystemRemoval(uriStrings)
+            return TrashCommitResult.CompletedImmediately(uriStrings.size)
+        }
     }
 
     private class FakeMediaAnalyzer(
